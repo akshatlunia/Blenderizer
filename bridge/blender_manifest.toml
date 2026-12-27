@@ -1,0 +1,15 @@
+schema_version = "1.0.0"
+
+id = "blenderizer_bridge"
+version = "0.1.0"
+name = "Blenderizer Bridge"
+tagline = "Lets the Blenderizer app work in this Blender window"
+maintainer = "Blenderizer contributors"
+type = "add-on"
+tags = ["System"]
+blender_version_min = "4.5.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+network = "Accept commands from the Blenderizer app on this computer"
+files = "Save pictures of the scene for the Blenderizer app"

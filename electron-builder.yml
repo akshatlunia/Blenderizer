@@ -1,0 +1,22 @@
+appId: io.github.blenderizer
+productName: Blenderizer
+copyright: Blenderizer contributors, GPL-3.0-or-later
+directories:
+  output: release
+files:
+  - build/**
+  - package.json
+extraResources:
+  - from: build/blenderizer_bridge.zip
+    to: blenderizer_bridge.zip
+  - LICENSE
+npmRebuild: false # no native modules, so the same code runs on x64 and ARM64
+electronLanguages: [en-US]
+win:
+  target: nsis
+nsis:
+  # One installer holds both versions and picks the right one.
+  buildUniversalInstaller: true
+  artifactName: Blenderizer-Setup-${version}.${ext}
+  oneClick: true
+  perMachine: false

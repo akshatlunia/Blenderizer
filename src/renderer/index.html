@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'" />
+    <title>Blenderizer</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Blenderizer</h1>
+      <p id="summary" role="status">Looking for Blender…</p>
+      <button id="connect" type="button" hidden></button>
+      <p id="problem" role="alert" hidden></p>
+      <dl>
+        <dt>Blender</dt>
+        <dd id="blender">…</dd>
+        <dt>Bridge</dt>
+        <dd id="bridge">…</dd>
+        <dt>Open file</dt>
+        <dd id="file">…</dd>
+        <dt>App</dt>
+        <dd id="app">…</dd>
+      </dl>
+    </main>
+    <script src="renderer.js"></script>
+  </body>
+</html>
