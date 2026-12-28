@@ -1,4 +1,7 @@
-import type { BlenderizerApi, Status } from "../shared.ts";
+import type { BlenderizerApi, ProviderId, Settings, Status } from "../shared.ts";
+import { byId } from "./dom.ts";
+import { clearLog, showEvent, showNotice, showUserMessage, showWorking } from "./log.ts";
+import { openSettings } from "./settings.ts";
 
 declare global {
   interface Window {
@@ -7,48 +10,134 @@ declare global {
 }
 
 const REFRESH_MS = 2_000;
-const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const button = element<HTMLButtonElement>("connect");
-const problem = element("problem");
+const NAMES: Record<ProviderId, string> = { claude: "Claude", openai: "ChatGPT", local: "Local" };
+const api = window.blenderizer;
+const input = byId<HTMLTextAreaElement>("input");
+const send = byId<HTMLButtonElement>("send");
+const stop = byId<HTMLButtonElement>("stop");
+const connect = byId<HTMLButtonElement>("connect");
+const newChat = byId<HTMLButtonElement>("new-chat");
+const problem = byId("problem");
+
+let status: Status | null = null;
+let settings: Settings | null = null;
 let connecting = false;
+let busy = false;
+let started = false; // the chat has messages
 
-const bridgeText = { missing: "Not installed", outdated: "Needs an update", installed: "Installed" };
+function update(): void {
+  if (!status || !settings) return;
+  const { blender, bridge, connection } = status;
+  const model = settings.provider && settings.providers[settings.provider].model;
 
-function show(status: Status): void {
-  const { app, blender, bridge, connection } = status;
-  element("summary").textContent = connection
-    ? "Connected to Blender. Chat arrives in the next version."
+  byId("blender").classList.toggle("connected", !!connection);
+  byId("blender-text").textContent = connection
+    ? `Blender: ${connection.file?.split(/[\\/]/).at(-1) ?? "unsaved scene"}`
+    : connecting
+      ? "Opening Blender…"
+      : blender
+        ? "Blender is not connected"
+        : "Blender was not found";
+  byId("setup-blender-text").textContent = connection
+    ? `Connected to Blender ${connection.blenderVersion}`
     : blender
-      ? "Not connected to Blender."
-      : "Blender 4.5 or later was not found on this computer.";
-  element("blender").textContent = connection?.blenderVersion ?? blender?.version ?? "Not found";
-  element("bridge").textContent = bridgeText[bridge];
-  element("file").textContent = connection
-    ? `${connection.file ?? "Unsaved scene"} (${connection.objectCount} objects)`
-    : "None";
-  element("app").textContent = `${app.version} (${app.arch})`;
-
-  button.hidden = !blender || !!connection;
-  button.disabled = connecting;
-  button.textContent = connecting
-    ? "Opening Blender…"
-    : bridge === "installed"
-      ? "Open Blender"
-      : "Install bridge and open Blender";
+      ? "Connect to Blender"
+      : "Install Blender 4.5 or later, then come back here";
+  connect.hidden = !blender || !!connection;
+  connect.disabled = connecting;
+  connect.textContent = connecting ? "Opening Blender…" : bridge === "installed" ? "Open Blender" : "Install bridge and open Blender";
   if (connection) problem.hidden = true;
+
+  byId("setup-model-text").textContent = model ? `Using ${model}` : "Choose an AI model";
+  byId("choose-model").hidden = !!model;
+  byId("model").textContent = model ? `${NAMES[settings.provider!]}: ${model}` : "Choose AI model";
+
+  const ready = !!connection && !!model;
+  byId("welcome").hidden = started;
+  byId("examples").hidden = !ready;
+  send.hidden = busy;
+  stop.hidden = !busy;
+  send.disabled = !ready || !input.value.trim();
+  newChat.disabled = !started;
 }
 
 async function refresh(): Promise<void> {
-  show(await window.blenderizer.getStatus());
+  settings ??= await api.getSettings();
+  status = await api.getStatus();
+  update();
   document.body.dataset.ready = "true";
 }
 
-button.addEventListener("click", async () => {
+async function submit(text: string): Promise<void> {
+  if (!text || busy) return;
+  busy = started = true;
+  showUserMessage(text);
+  showWorking(true);
+  update();
+  const result = await api.send(text);
+  if (result.ok) return;
+  busy = false;
+  showWorking(false);
+  showNotice(result.message, true);
+  update();
+}
+
+async function startNewChat(): Promise<void> {
+  await api.newChat();
+  clearLog();
+  started = false;
+  update();
+  input.focus();
+}
+
+api.onChatEvent((event) => {
+  if (event.type !== "idle") return showEvent(event);
+  busy = false;
+  stop.disabled = false;
+  showWorking(false);
+  update();
+});
+
+byId("composer").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (send.disabled || busy) return;
+  const text = input.value.trim();
+  input.value = "";
+  void submit(text);
+});
+input.addEventListener("input", update);
+input.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  byId<HTMLFormElement>("composer").requestSubmit();
+});
+byId("examples").addEventListener("click", (event) => {
+  if (event.target instanceof HTMLButtonElement) void submit(event.target.textContent!);
+});
+stop.addEventListener("click", () => {
+  stop.disabled = true;
+  void api.stop();
+});
+newChat.addEventListener("click", () => void startNewChat());
+
+for (const id of ["model", "choose-model"]) {
+  byId(id).addEventListener("click", () =>
+    openSettings(async (warning) => {
+      settings = await api.getSettings();
+      await startNewChat();
+      if (warning) {
+        problem.textContent = warning;
+        problem.hidden = false;
+      }
+    }),
+  );
+}
+
+connect.addEventListener("click", async () => {
   connecting = true;
   problem.hidden = true;
-  button.disabled = true;
-  button.textContent = "Opening Blender…";
-  const result = await window.blenderizer.connect();
+  update();
+  const result = await api.connect();
   connecting = false;
   if (!result.ok) {
     problem.textContent = result.message;

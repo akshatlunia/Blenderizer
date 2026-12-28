@@ -1,6 +1,6 @@
 # Blenderizer: plan
 
-Status: agreed 2026-12-27. Milestone 1 is built; see [README](../README.md).
+Status: agreed 2026-12-27. Milestones 1 to 3 are built, with the gaps listed under [Milestones](#milestones). See [README](../README.md).
 
 Blenderizer is a desktop chat app. You describe a model, and an LLM builds it in the copy of Blender you have open, checking its own work by looking at the result. It does nothing except work with Blender.
 
@@ -53,7 +53,7 @@ Blender Lab publishes an official MCP add-on for Blender 5.1 and later. It would
 
 ## Tools given to the LLM
 
-The set is kept small because models choose better from a short list, especially local ones.
+The set is kept small because models choose better from a short list, especially local ones. Built so far: `get_scene`, `run_python`, `view_model`, `screenshot_editor` and `undo`.
 
 | Tool | Purpose |
 |---|---|
@@ -69,7 +69,7 @@ The set is kept small because models choose better from a short list, especially
 | `web_search`, `web_fetch` | Find references and documentation |
 | `ask_user` | Ask when the request is ambiguous |
 
-The system prompt sets the working loop: inspect, make one change, look at it, fix it, continue.
+The system prompt sets the working loop: inspect, make one change, look at it, fix it, continue. Local models also get a few worked examples, because they often misremember Blender's functions. An automated test runs the examples in a real Blender.
 
 ## LLM providers
 
@@ -84,7 +84,7 @@ All three share one internal interface, with an adapter for each.
 
 - An OpenAI API key is billed separately from a ChatGPT subscription.
 - Claude Opus 5.6 requires 30-day data retention on the API account.
-- Local models vary widely. On connection, the app checks for tool calling and image support. Without tool calling a model cannot be used. Without image support it can work, but cannot check its results by eye.
+- Local models vary widely. When a model is chosen, the app tests it with two small requests: one that needs a tool, and one that asks about a picture. Without tool calling a model cannot be used. Without image support it can work, but cannot check its results by eye.
 - For local models, `web_search` calls a search service using the user's own key. The service is replaceable, because free allowances change often; Tavily is the first candidate. Without a key, search is off and everything else works.
 - For local models, `web_fetch` reads pages with the app's built-in browser. See "Reading web pages".
 - The user's default browser is never used. Source links open in a window inside the app.
@@ -128,7 +128,7 @@ Measured on this machine at 768 x 576:
 `run_python` can do anything the user's account can, including deleting files. Text from a web page could also try to steer the LLM. Python inside Blender cannot be truly sandboxed, so the plan is to limit damage and keep the user informed:
 
 - The bridge listens only on this computer and requires a random token that changes each session.
-- Scripts that touch files, the network or other programs pause for approval. This check catches ordinary cases, not deliberate evasion.
+- Scripts that touch files, the network, other programs or Blender's settings, or that open another file, pause for approval. This check catches ordinary cases, not deliberate evasion.
 - A copy of the `.blend` file is saved before each request, with one-click restore.
 - Every script is available to read in the chat.
 - API keys are encrypted using Windows' own credential protection.
@@ -157,10 +157,10 @@ Measured on this machine at 768 x 576:
 ## Milestones
 
 1. **Foundation (built).** Bridge extension, Blender client, automated tests against a real Blender, and an empty app that installs on both architectures. *Done when a test script builds and undoes a mug through the installed bridge.*
-2. **First useful version.** Chat window, agent loop, Claude, and the scene, script and view tools. *Done when "make me a coffee mug" gives a recognisable mug without help.*
-3. **All providers.** OpenAI, local endpoints, capability checks, settings and key storage. *Done when the same request runs on all three.*
-4. **Trust and context.** Web search, approvals, saved copies and restore, API lookup, model checks, step explanations with their toggle. *Done when a request's changes to the scene can be reversed in one click.*
-5. **Release.** First-run setup that finds Blender and installs the bridge, glTF export, rendered images, updates, installers on GitHub. *Done when someone else can install it and make a model unaided.*
+2. **First useful version (built).** Chat window, agent loop, Claude, and the scene, script and view tools. *Done when "make me a coffee mug" gives a recognisable mug without help.*
+3. **All providers (built, partly tested).** OpenAI, local endpoints, capability checks, settings and key storage. *Done when the same request runs on all three.* So far it has run on local models. Claude and OpenAI are tested only against stand-in servers, because a real request needs an API key.
+4. **Trust and context.** Web search, saved chats, saved copies and restore, API lookup, model checks, step explanations with their toggle. *Done when a request's changes to the scene can be reversed in one click.*
+5. **Release.** First-run setup that finds Blender and installs the bridge, glTF export, rendered images, updates, licence notices for bundled libraries, installers on GitHub. *Done when someone else can install it and make a model unaided.*
 
 ## Not in the first version
 

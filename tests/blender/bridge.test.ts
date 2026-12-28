@@ -1,23 +1,18 @@
 // Installs the packed bridge into a real Blender and drives its window.
-// Uses a temporary Blender profile, so the user's own settings are not touched.
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { BlenderClient } from "../../src/blender/client.ts";
-import { findBlender, installBridge, installedBridgeVersion } from "../../src/blender/install.ts";
-import { type Session, listSessions, waitForSession } from "../../src/blender/sessions.ts";
+import { type Session, listSessions } from "../../src/blender/sessions.ts";
+import { type TestBlender, openTestBlender } from "./test-blender.ts";
 
-const zip = join(import.meta.dirname, "..", "..", "build", "blenderizer_bridge.zip");
 const keepPictures = process.env.KEEP_PICTURES; // a folder to save the pictures in
 
-let home: string;
 let pictures: string;
-let blender: ChildProcess;
+let blender: TestBlender;
 let session: Session;
 let client: BlenderClient;
 
@@ -38,36 +33,12 @@ const names = async () => (await client.getScene()).objects.map((o) => o.name).s
 const START = ["Camera", "Cube", "Light"];
 
 before(async () => {
-  home = await mkdtemp(join(tmpdir(), "blenderizer-test-"));
-  pictures = keepPictures ?? join(home, "pictures");
-  const profile = join(home, "profile");
-  await mkdir(profile);
-  process.env.BLENDERIZER_HOME = home;
-  const env = { ...process.env, BLENDER_USER_RESOURCES: profile };
-
-  const found = await findBlender();
-  assert.ok(found, "These tests need Blender 4.5 or later. Set BLENDERIZER_BLENDER to its blender.exe.");
-  await installBridge(found, zip, env);
-  assert.ok(await installedBridgeVersion(found, env));
-  assert.deepEqual(await listSessions(), [], "installing must not start a session");
-
-  blender = spawn(found.path, ["--no-window-focus", "--window-geometry", "100", "100", "1280", "800"], {
-    env,
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  session = await waitForSession((s) => s.pid === blender.pid);
-  client = await BlenderClient.connect(session);
+  blender = await openTestBlender();
+  ({ client, session } = blender);
+  pictures = keepPictures ?? join(blender.home, "pictures");
 });
 
-after(async () => {
-  client?.close();
-  if (blender && blender.exitCode === null) {
-    blender.kill();
-    await once(blender, "exit");
-  }
-  if (home) await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+after(() => blender?.close());
 
 test("refuses a wrong token", async () => {
   await assert.rejects(BlenderClient.connect({ port: session.port, token: "wrong" }), { code: "unauthorized" });
@@ -213,7 +184,7 @@ test("says when it is busy, and drops work from a client that left", async () =>
 });
 
 test("keeps working after a file is saved and reopened", async () => {
-  const file = join(home, "saved.blend");
+  const file = join(blender.home, "saved.blend");
   const reopen = `p = ${JSON.stringify(file)}
 bpy.ops.wm.save_as_mainfile(filepath=p)
 bpy.ops.wm.open_mainfile(filepath=p)`;
@@ -230,6 +201,6 @@ test("ends the session when Blender closes", async () => {
     readOnly: true,
   });
   await closed;
-  if (blender.exitCode === null) await once(blender, "exit");
+  if (blender.process.exitCode === null) await once(blender.process, "exit");
   assert.deepEqual(await listSessions(), []);
 });

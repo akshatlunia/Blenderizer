@@ -9,7 +9,7 @@ import {
   startBlender,
 } from "../blender/install.ts";
 import { type Session, listSessions, waitForSession } from "../blender/sessions.ts";
-import type { ConnectResult, Status } from "../shared.ts";
+import type { Result, Status } from "../shared.ts";
 
 export class BlenderService {
   readonly #app: Status["app"];
@@ -42,11 +42,19 @@ export class BlenderService {
     };
   }
 
+  get client(): BlenderClient | null {
+    return this.#client;
+  }
+
+  get blenderVersion(): string | null {
+    return this.#session?.blenderVersion ?? null;
+  }
+
   /** Installs the bridge if needed, then opens Blender. */
-  async connect(): Promise<ConnectResult> {
+  async connect(): Promise<Result> {
     try {
       const { blender, bridge, connection } = await this.status();
-      if (connection) return { ok: true };
+      if (connection) return { ok: true, value: undefined };
       if (!blender || !this.#blender) return { ok: false, message: "Blender 4.5 or later was not found on this computer." };
       const wasRunning = await isBlenderRunning();
       if (bridge !== "installed") await installBridge(this.#blender, this.#bridgeZip);
@@ -56,7 +64,7 @@ export class BlenderService {
       startBlender(this.#blender);
       await waitForSession(() => true);
       await this.#attach();
-      return this.#client ? { ok: true } : { ok: false, message: "Blender opened, but the app could not connect to it." };
+      return this.#client ? { ok: true, value: undefined } : { ok: false, message: "Blender opened, but the app could not connect to it." };
     } catch (error) {
       return { ok: false, message: (error as Error).message };
     }

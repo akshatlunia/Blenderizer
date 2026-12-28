@@ -1,7 +1,7 @@
 {
   "name": "blenderizer",
   "productName": "Blenderizer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Build models in Blender by describing them",
   "author": "Blenderizer contributors",
   "license": "GPL-3.0-or-later",
@@ -18,11 +18,14 @@
     "dist": "npm run build && electron-builder --win --x64 --arm64 --publish never"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
     "@types/node": "26.6.12",
     "electron": "45.8.2",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "fflate": "0.8.4",
-    "typescript": "7.1.2"
+    "openai": "7.82.1",
+    "typescript": "7.1.2",
+    "zod": "4.6.7"
   }
 }
