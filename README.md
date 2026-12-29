@@ -14,6 +14,14 @@ A Windows app for building models in Blender by describing them. An LLM does the
 
 Small local models get Blender's functions wrong often, so expect rough results from them.
 
+## Install
+
+**With the setup wizard:** open `Blenderizer-Setup-<version>.exe` and follow the steps. It works on both kinds of computer and does not need Node.js. Windows may warn that the publisher is unknown, because the installer is not signed. Choose **More info**, then **Run anyway**.
+
+**From the source code:** clone or download this repository and double-click `install.cmd`. It builds the wizard for your computer and opens it. If Node.js 24 or later is missing, it downloads a copy into the `.tools` folder and leaves the rest of your computer alone.
+
+To remove the app, use **Installed apps** in Windows Settings. Your chats and settings stay in `%APPDATA%\Blenderizer`.
+
 ## Privacy and safety
 
 - API keys are encrypted with Windows' own protection and are only sent to the provider they belong to.
@@ -36,7 +44,7 @@ Needs Node.js 24 or later.
 | `node tests/live/request.ts` | Sends one request to a real model and saves pictures of the result. Costs money with Claude and OpenAI. Usage is at the top of the file |
 | `npm run test:web` | Tests of the hidden browser. Set `BLENDERIZER_TEST_PAGE` to also read a real page |
 | `npm run typecheck` | Check the types |
-| `npm run dist` | Build the installer, for both x86-64 and ARM64, into `release/` |
+| `npm run dist` | Build the setup wizard to share, for both x86-64 and ARM64, into `release/` |
 
 The Blender tests use a temporary Blender profile, so your own settings are not touched. If Blender is not found, set `BLENDERIZER_BLENDER` to the full path of `blender.exe`.
 
@@ -51,6 +59,7 @@ The Blender tests use a temporary Blender profile, so your own settings are not 
 | `src/web/` | Web search for local models, and the rules for which addresses may be opened |
 | `src/main/` | The app's main process: window, settings, saved chats and web pages |
 | `src/renderer/` | The window |
+| `installer/` | Additions to the setup wizard |
 
 The bridge accepts connections only from this computer, and only with a random token that changes each time Blender starts. The protocol is described in [bridge/server.py](bridge/server.py).
 

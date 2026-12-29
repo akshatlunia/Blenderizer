@@ -18,5 +18,9 @@ nsis:
   # One installer holds both versions and picks the right one.
   buildUniversalInstaller: true
   artifactName: Blenderizer-Setup-${version}.${ext}
-  oneClick: true
+  # A wizard: who to install for, which folder, then a finish page that can open the app.
+  oneClick: false
   perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  include: installer/installer.nsh
