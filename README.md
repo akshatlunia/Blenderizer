@@ -2,7 +2,7 @@
 
 A Windows app for building models in Blender by describing them. An LLM does the work in the Blender window you have open.
 
-**Status: early development.** You can chat with Claude, ChatGPT or a local model and it builds in Blender. Web search, saved chats, one-click restore and export are not built yet. See [the plan](docs/PLAN.md).
+**Status: early development.** You can chat with Claude, ChatGPT or a local model and it builds in Blender. It can look things up on the web, go back to how the scene was before any request, reopen earlier chats and export for game engines. See [the plan](docs/PLAN.md).
 
 ## Requirements
 
@@ -18,7 +18,9 @@ Small local models get Blender's functions wrong often, so expect rough results 
 
 - API keys are encrypted with Windows' own protection and are only sent to the provider they belong to.
 - Your messages, the scene's object list, scripts and pictures of the model go to the provider you choose. The model can also take a picture of your whole Blender window. With a local model, all of this goes only to your server.
-- Chats are not saved. Pictures are deleted when a chat ends.
+- Web search is on by default and can be turned off under the AI model settings. Claude and ChatGPT search with their provider's own tool, which is billed for each search. A local model searches through [Tavily](https://tavily.com) with your own key.
+- A local model reads pages in a hidden window of the app that keeps nothing afterwards and cannot reach your computer or home network. It only opens addresses that came from you, a search or a page it has read. Sites that check for a human, such as Blender's own documentation, refuse it.
+- Chats are saved on this computer only, in `%APPDATA%\Blenderizer\chats`, and are not encrypted. Each keeps the pictures the model looked at and the last 10 copies of your scene. When a chat ends, you can keep or delete these files.
 - The app asks before a script touches files, the network, other programs or Blender's settings, or opens another file. This is a check of the script's text. It catches ordinary cases, not a script written to get around it.
 
 ## Development
@@ -32,6 +34,7 @@ Needs Node.js 24 or later.
 | `npm test` | Fast tests, without Blender |
 | `npm run test:blender` | Tests against a real Blender. Blender and app windows open for a few seconds. Close your own Blender first |
 | `node tests/live/request.ts` | Sends one request to a real model and saves pictures of the result. Costs money with Claude and OpenAI. Usage is at the top of the file |
+| `npm run test:web` | Tests of the hidden browser. Set `BLENDERIZER_TEST_PAGE` to also read a real page |
 | `npm run typecheck` | Check the types |
 | `npm run dist` | Build the installer, for both x86-64 and ARM64, into `release/` |
 
@@ -45,7 +48,8 @@ The Blender tests use a temporary Blender profile, so your own settings are not 
 | `src/blender/` | Finds, installs into, starts and talks to Blender |
 | `src/llm/` | One adapter for each provider, behind one interface |
 | `src/agent/` | The loop, the tools, the instructions to the model and the permission check |
-| `src/main/` | The app's main process: window, settings and chat |
+| `src/web/` | Web search for local models, and the rules for which addresses may be opened |
+| `src/main/` | The app's main process: window, settings, saved chats and web pages |
 | `src/renderer/` | The window |
 
 The bridge accepts connections only from this computer, and only with a random token that changes each time Blender starts. The protocol is described in [bridge/server.py](bridge/server.py).

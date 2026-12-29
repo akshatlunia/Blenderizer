@@ -1,6 +1,6 @@
 // The user's choice of model. API keys are encrypted before they are written.
 import { readFile, rename, writeFile } from "node:fs/promises";
-import type { ProviderId, ProviderSettings, Settings } from "../shared.ts";
+import type { CleanUp, ProviderId, ProviderSettings, Settings } from "../shared.ts";
 
 /** Electron's safeStorage, which uses Windows' own protection for this account. */
 export interface Cipher {
@@ -13,16 +13,19 @@ interface Stored {
   model: string;
   url: string;
   images: boolean;
+  web: boolean;
   /** Encrypted, base64. */
   key: string;
+  searchKey: string;
 }
 
 interface File {
   provider: ProviderId | null;
   providers: Record<ProviderId, Stored>;
+  cleanUp: CleanUp;
 }
 
-const blank = (): Stored => ({ model: "", url: "", images: true, key: "" });
+const blank = (): Stored => ({ model: "", url: "", images: true, web: true, key: "", searchKey: "" });
 
 export class SettingsStore {
   readonly #path: string;
@@ -30,6 +33,7 @@ export class SettingsStore {
   #file: File = {
     provider: null,
     providers: { claude: blank(), openai: blank(), local: { ...blank(), url: "http://localhost:11434/v1" } },
+    cleanUp: "ask",
   };
 
   constructor(path: string, cipher: Cipher) {
@@ -43,6 +47,7 @@ export class SettingsStore {
       for (const id of Object.keys(this.#file.providers) as ProviderId[]) {
         Object.assign(this.#file.providers[id], saved.providers?.[id]);
       }
+      if (/^(ask|keep|delete)$/.test(saved.cleanUp)) this.#file.cleanUp = saved.cleanUp;
       this.#file.provider = saved.provider && saved.provider in this.#file.providers ? saved.provider : null;
     } catch {
       // Not there yet, or unreadable: start from the defaults.
@@ -50,13 +55,14 @@ export class SettingsStore {
   }
 
   view(): Settings {
-    const show = ({ model, url, images, key }: Stored): ProviderSettings => ({ model, url, images, hasKey: !!key });
-    const { claude, openai, local } = this.#file.providers;
-    return { provider: this.#file.provider, providers: { claude: show(claude), openai: show(openai), local: show(local) } };
+    const show = ({ key, searchKey, ...rest }: Stored): ProviderSettings => ({ ...rest, hasKey: !!key, hasSearchKey: !!searchKey });
+    const { provider, providers, cleanUp } = this.#file;
+    const { claude, openai, local } = providers;
+    return { provider, providers: { claude: show(claude), openai: show(openai), local: show(local) }, cleanUp };
   }
 
-  key(provider: ProviderId): string {
-    const { key } = this.#file.providers[provider];
+  key(provider: ProviderId, kind: "key" | "searchKey" = "key"): string {
+    const key = this.#file.providers[provider][kind];
     if (!key) return "";
     try {
       return this.#cipher.decryptString(Buffer.from(key, "base64"));
@@ -65,14 +71,23 @@ export class SettingsStore {
     }
   }
 
-  /** Saves this provider and makes it the one in use. */
-  async use(provider: ProviderId, values: { model: string; url: string; images: boolean; key: string }): Promise<void> {
-    if (values.key && !this.#cipher.isEncryptionAvailable()) {
+  /** Saves this provider, with its keys not yet encrypted, and makes it the one in use. */
+  async use(provider: ProviderId, values: Stored): Promise<void> {
+    if ((values.key || values.searchKey) && !this.#cipher.isEncryptionAvailable()) {
       throw new Error("Windows could not encrypt the API key, so it was not saved.");
     }
-    const key = values.key ? this.#cipher.encryptString(values.key).toString("base64") : "";
-    this.#file.providers[provider] = { ...values, key };
+    const encrypt = (key: string) => (key ? this.#cipher.encryptString(key).toString("base64") : "");
+    this.#file.providers[provider] = { ...values, key: encrypt(values.key), searchKey: encrypt(values.searchKey) };
     this.#file.provider = provider;
+    await this.#save();
+  }
+
+  async setCleanUp(choice: CleanUp): Promise<void> {
+    this.#file.cleanUp = choice;
+    await this.#save();
+  }
+
+  async #save(): Promise<void> {
     await writeFile(`${this.#path}.new`, JSON.stringify(this.#file, null, 2));
     await rename(`${this.#path}.new`, this.#path);
   }

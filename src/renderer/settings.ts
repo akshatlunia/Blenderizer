@@ -10,6 +10,13 @@ const NOTES: Record<ProviderId, string> = {
     "Works with Ollama, LM Studio and llama.cpp. Start the server first. The model must support tools, and should support pictures. Set its context length to at least 32,000.",
 };
 
+const WEB_NOTES: Record<ProviderId, string> = {
+  claude: "Claude searches by itself. Anthropic charges about 1 cent for each search.",
+  openai: "ChatGPT searches by itself. OpenAI charges a little for each search.",
+  local:
+    "Searching needs a key from tavily.com, which has a free allowance. Searches go to Tavily. Without a key, the model can still read pages whose address you give it.",
+};
+
 const dialog = byId<HTMLDialogElement>("settings");
 const form = byId<HTMLFormElement>("settings-form");
 const url = byId<HTMLInputElement>("url");
@@ -17,6 +24,8 @@ const key = byId<HTMLInputElement>("key");
 const models = byId<HTMLSelectElement>("models");
 const find = byId<HTMLButtonElement>("find");
 const save = byId<HTMLButtonElement>("save");
+const web = byId<HTMLInputElement>("web");
+const searchKey = byId<HTMLInputElement>("search-key");
 const message = byId("settings-message");
 
 let settings: Settings;
@@ -54,7 +63,16 @@ function showProvider(): void {
   url.value = saved.url;
   key.value = "";
   key.placeholder = saved.hasKey ? "Saved. Leave empty to keep it" : "";
+  web.checked = saved.web;
+  searchKey.value = "";
+  searchKey.placeholder = saved.hasSearchKey ? "Saved. Leave empty to keep it" : "";
+  byId("web-note").textContent = WEB_NOTES[id];
+  showSearchKey();
   if (saved.hasKey || (id === "local" && saved.model)) void findModels();
+}
+
+function showSearchKey(): void {
+  byId("search-row").hidden = provider() !== "local" || !web.checked;
 }
 
 async function findModels(): Promise<void> {
@@ -77,19 +95,20 @@ form.addEventListener("submit", async (event) => {
   save.disabled = find.disabled = true;
   say(provider() === "local" ? "Testing the model. The first time can take a few minutes…" : "Saving…");
   const current = ++request;
-  const result = await window.blenderizer.saveProvider({ ...input(), model: models.value });
+  const result = await window.blenderizer.saveProvider({ ...input(), model: models.value, web: web.checked, searchKey: searchKey.value });
   if (current === request) save.disabled = find.disabled = false;
   if (!result.ok) return say(result.message, true);
-  key.value = "";
+  key.value = searchKey.value = "";
   dialog.close();
   onSaved(result.value);
 });
 
 byId("providers").addEventListener("change", showProvider);
 for (const field of [url, key]) field.addEventListener("input", forgetModels);
+web.addEventListener("change", showSearchKey);
 find.addEventListener("click", () => void findModels());
 byId("cancel").addEventListener("click", () => dialog.close());
-dialog.addEventListener("close", () => (key.value = ""));
+dialog.addEventListener("close", () => (key.value = searchKey.value = ""));
 
 export async function openSettings(saved: (warning: string | undefined) => void): Promise<void> {
   settings = await window.blenderizer.getSettings();

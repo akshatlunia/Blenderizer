@@ -19,13 +19,16 @@ test("keeps keys encrypted on disk and out of the window", async (t) => {
   const store = new SettingsStore(path, cipher);
   await store.load();
   assert.equal(store.view().provider, null);
-  await store.use("claude", { model: "claude-opus-5-6", url: "", images: true, key: "sk-secret" });
+  await store.use("claude", { model: "claude-opus-5-6", url: "", images: true, web: true, key: "sk-secret", searchKey: "tv-secret" });
   assert.ok(!(await readFile(path, "utf8")).includes("sk-secret"));
   assert.ok(!JSON.stringify(store.view()).includes("secret"));
 
   const reopened = new SettingsStore(path, cipher);
   await reopened.load();
   assert.equal(reopened.key("claude"), "sk-secret");
+  assert.equal(reopened.key("claude", "searchKey"), "tv-secret");
+  await reopened.setCleanUp("keep");
+  assert.equal(reopened.view().cleanUp, "keep");
   assert.equal(reopened.view().provider, "claude");
   assert.equal(reopened.view().providers.claude.hasKey, true);
 
@@ -37,6 +40,6 @@ test("keeps keys encrypted on disk and out of the window", async (t) => {
 
 test("refuses to save a key it cannot encrypt", async () => {
   const store = new SettingsStore("unused", { ...cipher, isEncryptionAvailable: () => false });
-  await assert.rejects(store.use("openai", { model: "m", url: "", images: true, key: "k" }), /not saved/);
+  await assert.rejects(store.use("openai", { model: "m", url: "", images: true, web: true, key: "k", searchKey: "" }), /not saved/);
   assert.equal(store.view().provider, null);
 });

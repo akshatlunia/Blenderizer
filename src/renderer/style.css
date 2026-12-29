@@ -59,7 +59,7 @@ button:disabled {
   outline: 2px solid #fff;
   outline-offset: 2px;
 }
-input:not([type="radio"]):focus-visible,
+input:is([type="text"], [type="password"]):focus-visible,
 select:focus-visible,
 textarea:focus-visible {
   outline: 1px solid var(--accent);
@@ -164,6 +164,33 @@ h1 {
   border-radius: 12px;
   background: #3a3e46;
 }
+.user p {
+  margin: 0;
+}
+button.link {
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 400;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+button.link:hover:enabled {
+  color: #fff;
+}
+button.link:disabled {
+  opacity: 0.5;
+}
+.notice .link {
+  font-size: inherit;
+}
+a {
+  color: #f0a356;
+  text-underline-offset: 2px;
+}
 .user:first-child {
   margin-top: 0;
 }
@@ -238,6 +265,12 @@ pre {
 .pictures .large img {
   width: 100%;
 }
+.pictures .gone {
+  padding: 12px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  color: var(--dim);
+}
 .approval {
   margin: 0 0 16px;
   padding: 14px 16px;
@@ -295,18 +328,82 @@ dialog legend {
   padding: 0;
   color: var(--dim);
 }
-dialog form > label,
+dialog form > label:not(.check),
 dialog .row > label {
   display: block;
+}
+dialog form > label,
+dialog .row > label {
   margin-bottom: 14px;
 }
-#provider-note {
+#provider-note,
+#web-note {
   margin: 10px 0 14px;
   color: var(--dim);
 }
+#web-note {
+  margin: -8px 0 14px 23px;
+}
+dialog .check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#chat-list {
+  max-height: 50vh;
+  margin: 0 -12px 16px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+#chat-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 12px;
+}
+#chat-list .open {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  background: none;
+  color: inherit;
+  font-weight: 400;
+  text-align: left;
+}
+#chat-list .open:focus-visible {
+  outline-offset: -2px;
+}
+#chat-list .open:hover {
+  background: #33373f;
+}
+#chat-list strong {
+  display: block;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#chat-list span,
+#no-chats {
+  color: var(--dim);
+}
+#chat-list span {
+  font-size: 13px;
+}
+#chat-list .sure {
+  border-color: #ffb4a8;
+  color: #ffb4a8;
+}
+#chats > label {
+  display: block;
+  margin-bottom: 16px;
+}
 #settings-message {
-  min-height: 1.5em;
   margin: 0 0 12px;
+}
+#settings-message:empty {
+  display: none;
 }
 #settings-message.error {
   color: #ffb4a8;

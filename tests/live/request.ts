@@ -8,7 +8,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Agent } from "../../src/agent/agent.ts";
 import { systemPrompt } from "../../src/agent/prompt.ts";
-import { toolSpec, tools } from "../../src/agent/tools.ts";
+import { toolSpec, usableTools } from "../../src/agent/tools.ts";
 import { createChat } from "../../src/llm/index.ts";
 import { checkLocalModel } from "../../src/llm/local.ts";
 import type { ProviderId } from "../../src/shared.ts";
@@ -30,17 +30,20 @@ const log: string[] = [];
 const say = (text: string) => (process.stdout.write(text), log.push(text));
 const time = () => `[${((Date.now() - started) / 1000).toFixed(0)} s]`;
 try {
-  const usable = tools.filter((tool) => abilities.images || !tool.forSight);
+  const usable = usableTools({ sight: abilities.images, web: null });
   let pictures = 0;
   const agent = new Agent({
     model: createChat(provider as ProviderId, {
       apiKey,
       model,
-      system: systemPrompt({ blenderVersion: blender.session.blenderVersion, canSee: abilities.images, recipes: provider === "local" }),
+      system: systemPrompt({ blenderVersion: blender.session.blenderVersion, canSee: abilities.images, web: false, recipes: provider === "local" }),
       tools: usable.map(toolSpec),
       ...(baseURL && { baseURL }),
     }),
     tools: usable,
+    web: null,
+    exportModel: async () => null,
+    checkpoint() {},
     blender: () => (blender.client.closed ? null : blender.client),
     picturePath: (extension) => join(output, `seen-${String(++pictures).padStart(2, "0")}.${extension}`),
     async approve(reasons) {

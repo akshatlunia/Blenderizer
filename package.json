@@ -1,7 +1,7 @@
 {
   "name": "blenderizer",
   "productName": "Blenderizer",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Build models in Blender by describing them",
   "author": "Blenderizer contributors",
   "license": "GPL-3.0-or-later",
@@ -15,6 +15,7 @@
     "start": "npm run build && electron .",
     "test": "node --test tests/unit/*.test.ts",
     "test:blender": "npm run build && node --test --test-concurrency=1 tests/blender/*.test.ts",
+    "test:web": "node --test tests/electron/*.test.ts",
     "dist": "npm run build && electron-builder --win --x64 --arm64 --publish never"
   },
   "devDependencies": {

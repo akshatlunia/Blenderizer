@@ -1,6 +1,6 @@
 // OpenAI, through the Responses API.
 import OpenAI from "openai";
-import { type ChatModel, type ChatOptions, type ModelList, type ToolResult, type Turn, parseJson } from "./types.ts";
+import { type ChatModel, type ChatOptions, type ModelList, type ToolResult, type Turn, type Watcher, parseJson, sourceLink } from "./types.ts";
 
 type Item = OpenAI.Responses.ResponseInputItem;
 
@@ -24,15 +24,29 @@ export async function listOpenAIModels(apiKey: string, baseURL?: string): Promis
   return { models, suggested: models.includes(DEFAULT_MODEL) ? DEFAULT_MODEL : models[0] };
 }
 
+/** What the chat shows about a finished search. */
+function describeSearch({ action }: OpenAI.Responses.ResponseFunctionWebSearch): string {
+  if (action?.type === "open_page") return `Read ${action.url ?? "a page"}`;
+  if (action?.type === "find_in_page") return `Looked for "${action.pattern}" in ${action.url}`;
+  const queries = action?.queries ?? (action?.query ? [action.query] : []);
+  const sources = (action?.sources ?? []).flatMap((source) => source.url ?? []);
+  return [queries.map((query) => `Searched for "${query}"`).join("\n"), sources.join("\n")].filter(Boolean).join("\n\n");
+}
+
 export class OpenAIChat implements ChatModel {
   readonly #client: OpenAI;
   readonly #options: ChatOptions;
-  readonly #input: Item[] = [];
+  readonly #input: Item[];
   readonly #cacheKey = crypto.randomUUID();
 
   constructor(options: ChatOptions) {
     this.#options = options;
     this.#client = createClient(options.apiKey, options.baseURL);
+    this.#input = [...((options.history as Item[]) ?? [])];
+  }
+
+  get history(): unknown[] {
+    return this.#input;
   }
 
   addUserMessage(text: string): void {
@@ -55,37 +69,59 @@ export class OpenAIChat implements ChatModel {
     }
   }
 
-  async respond(onText: (text: string) => void, signal: AbortSignal): Promise<Turn> {
-    const { model, system, tools } = this.#options;
+  async respond(watch: Watcher, signal: AbortSignal): Promise<Turn> {
+    const { model, system, tools, web } = this.#options;
     const stream = await this.#client.responses.create(
       {
         model,
         instructions: system,
         input: this.#input,
-        tools: tools.map(({ name, description, schema }) => ({
-          type: "function" as const,
-          name,
-          description,
-          parameters: schema,
-          strict: false, // the agent checks inputs itself
-        })),
+        tools: [
+          ...tools.map(({ name, description, schema }) => ({
+            type: "function" as const,
+            name,
+            description,
+            parameters: schema,
+            strict: false, // the agent checks inputs itself
+          })),
+          // Without a location, OpenAI assumes the United States.
+          ...(web ? [{ type: "web_search" as const, user_location: { type: "approximate" as const } }] : []),
+        ],
         // OpenAI keeps no copy, so its reasoning has to be sent back each time.
         store: false,
-        include: ["reasoning.encrypted_content"],
+        include: ["reasoning.encrypted_content", ...(web ? ["web_search_call.action.sources" as const] : [])],
         prompt_cache_key: this.#cacheKey,
         stream: true,
       },
       { signal },
     );
     let written = false;
+    let part = ""; // text of the current part
     for await (const event of stream) {
       switch (event.type) {
         case "response.content_part.added":
-          if (written) onText("\n\n");
+          if (written) watch.text("\n\n");
+          part = "";
           break;
+        case "response.output_item.added":
+          if (event.item.type === "web_search_call") watch.step(event.item.id, "Searching the web");
+          break;
+        case "response.output_item.done":
+          if (event.item.type === "web_search_call") {
+            watch.stepDone(event.item.id, event.item.status === "failed", describeSearch(event.item));
+          }
+          break;
+        case "response.content_part.done": {
+          // The model normally writes its links itself. Add any it left out.
+          const notes = event.part.type === "output_text" ? event.part.annotations : [];
+          const urls = notes.flatMap((note) => (note.type === "url_citation" ? note.url : []));
+          for (const url of new Set(urls)) if (!part.includes(url)) watch.text(sourceLink(url));
+          break;
+        }
         case "response.output_text.delta":
         case "response.refusal.delta":
-          onText(event.delta);
+          watch.text(event.delta);
+          part += event.delta;
           written = true;
           break;
         case "response.completed":

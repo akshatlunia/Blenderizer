@@ -1,6 +1,6 @@
 # Blenderizer: plan
 
-Status: agreed 2026-12-27. Milestones 1 to 3 are built, with the gaps listed under [Milestones](#milestones). See [README](../README.md).
+Status: agreed 2026-12-27. Milestones 1 to 3 and part of 4 and 5 are built, with the gaps listed under [Milestones](#milestones). See [README](../README.md).
 
 Blenderizer is a desktop chat app. You describe a model, and an LLM builds it in the copy of Blender you have open, checking its own work by looking at the result. It does nothing except work with Blender.
 
@@ -53,7 +53,7 @@ Blender Lab publishes an official MCP add-on for Blender 5.1 and later. It would
 
 ## Tools given to the LLM
 
-The set is kept small because models choose better from a short list, especially local ones. Built so far: `get_scene`, `run_python`, `view_model`, `screenshot_editor` and `undo`.
+The set is kept small because models choose better from a short list, especially local ones. Built so far: `get_scene`, `run_python`, `view_model`, `screenshot_editor`, `undo` and `export_model`, plus `web_search` and `web_fetch` for local models.
 
 | Tool | Purpose |
 |---|---|
@@ -64,7 +64,8 @@ The set is kept small because models choose better from a short list, especially
 | `lookup_api` | Read API help from the running Blender, so it always matches the installed version |
 | `check_model` | Report mesh problems: holes, flipped faces, polygon count, real-world size |
 | `undo` | Step back |
-| `import_file`, `export_file` | Move models in and out of Blender |
+| `export_model` | Export as glTF. The user picks the place in a Save window |
+| `import_file` | Bring models into Blender |
 | `render_image` | Final-quality picture |
 | `web_search`, `web_fetch` | Find references and documentation |
 | `ask_user` | Ask when the request is ambiguous |
@@ -88,7 +89,7 @@ All three share one internal interface, with an adapter for each.
 - For local models, `web_search` calls a search service using the user's own key. The service is replaceable, because free allowances change often; Tavily is the first candidate. Without a key, search is off and everything else works.
 - For local models, `web_fetch` reads pages with the app's built-in browser. See "Reading web pages".
 - The user's default browser is never used. Source links open in a window inside the app.
-- Each chat stays on the provider it started with. Switching starts a new chat with a summary, because providers' histories are not interchangeable.
+- Changing the model starts a new chat. A saved chat continues exactly if the model, instructions and API key are the same as before. Otherwise the model is told in words what was said and done, because models cannot read each other's records.
 
 ## Reading web pages
 
@@ -101,7 +102,9 @@ Used by local models. Electron already contains Chromium, so this needs no key a
 
 Rules: the window uses an empty profile that is wiped afterwards, with no access to the app or its keys. Downloads, pop-ups and permission requests are refused, and so are addresses on this computer or the home network. Page text is marked as untrusted, so it is treated as information and not as instructions.
 
-Limits: pages behind a login, paywall or "are you human" check will fail, and the model is told so.
+The model can only open addresses that came from the user, a search or a page it has read. Otherwise a page could trick it into sending something private as part of an address.
+
+Limits: pages behind a login, paywall or "are you human" check fail, and the model is told so. In a test on 2026-12-28, Wikipedia worked and docs.blender.org refused with such a check. This makes `lookup_api` more important for local models.
 
 ## Images and storage
 
@@ -119,7 +122,7 @@ Measured on this machine at 768 x 576:
 - The first material preview ever drawn took 76 s while Blender prepared its shaders, and Blender could not respond meanwhile. After a restart it took 1.2 s. First-run setup will do this once, with a progress message, and it may recur after a Blender or graphics driver update.
 - Pictures are saved as JPEG at about 65 KB each, so 100 pictures take about 6.5 MB. PNG was two to five times larger.
 - On Claude, one picture this size costs about 590 tokens. This matters more than the drawing time, so the prompt asks for a look after meaningful changes, not after every script.
-- Each chat has its own folder for pictures and saved `.blend` copies. The `.blend` copies may be the larger part.
+- Each chat has its own folder for pictures and saved `.blend` copies. The `.blend` copies are the larger part: about 0.4 MB for a nearly empty scene and 120 MB for a million faces, taking about half a second. The newest 10 are kept.
 - When a chat is closed, the user can delete these files or keep them. The choice can be remembered as always ask, always delete or always keep, and the size is shown. Exports and final renders are never deleted.
 - A chat whose files were deleted can still be read, but its pictures and restore points are gone.
 
@@ -129,7 +132,7 @@ Measured on this machine at 768 x 576:
 
 - The bridge listens only on this computer and requires a random token that changes each session.
 - Scripts that touch files, the network, other programs or Blender's settings, or that open another file, pause for approval. This check catches ordinary cases, not deliberate evasion.
-- A copy of the `.blend` file is saved before each request, with one-click restore.
+- A copy of the scene is saved before each request, with one-click restore. The user's own file is never written to. A restored scene keeps its own file name, so that Ctrl+S does not go to the copy, and restoring can itself be undone.
 - Every script is available to read in the chat.
 - API keys are encrypted using Windows' own credential protection.
 
@@ -159,8 +162,8 @@ Measured on this machine at 768 x 576:
 1. **Foundation (built).** Bridge extension, Blender client, automated tests against a real Blender, and an empty app that installs on both architectures. *Done when a test script builds and undoes a mug through the installed bridge.*
 2. **First useful version (built).** Chat window, agent loop, Claude, and the scene, script and view tools. *Done when "make me a coffee mug" gives a recognisable mug without help.*
 3. **All providers (built, partly tested).** OpenAI, local endpoints, capability checks, settings and key storage. *Done when the same request runs on all three.* So far it has run on local models. Claude and OpenAI are tested only against stand-in servers, because a real request needs an API key.
-4. **Trust and context.** Web search, saved chats, saved copies and restore, API lookup, model checks, step explanations with their toggle. *Done when a request's changes to the scene can be reversed in one click.*
-5. **Release.** First-run setup that finds Blender and installs the bridge, glTF export, rendered images, updates, licence notices for bundled libraries, installers on GitHub. *Done when someone else can install it and make a model unaided.*
+4. **Trust and context (partly built).** Built: web search, saved chats, saved copies and restore. Still to do: API lookup, model checks, the toggle for step explanations. *Done when a request's changes to the scene can be reversed in one click.*
+5. **Release.** Built: glTF export. Still to do: first-run setup that finds Blender and installs the bridge, rendered images, updates, licence notices for bundled libraries, installers on GitHub. *Done when someone else can install it and make a model unaided.*
 
 ## Not in the first version
 

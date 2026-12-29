@@ -1,6 +1,6 @@
 // The loop: ask the model, run the tools it chose, send back the results.
 import { type BlenderClient, BridgeError } from "../blender/client.ts";
-import type { ChatModel, Picture, ToolCall, ToolResult } from "../llm/types.ts";
+import type { ChatModel, Picture, ToolCall, ToolResult, Watcher } from "../llm/types.ts";
 import type { Tool, ToolContext } from "./tools.ts";
 
 /** Replies per request, so that a confused model cannot spend without limit. */
@@ -12,19 +12,19 @@ export type AgentEvent =
   | { type: "step-done"; id: string; failed: boolean; detail: string; pictures: Picture[] }
   | { type: "notice"; text: string };
 
-export interface AgentOptions {
+export interface AgentOptions extends Pick<ToolContext, "picturePath" | "exportModel" | "web"> {
   model: ChatModel;
   tools: Tool[];
   /** The current connection, or null. */
   blender(): BlenderClient | null;
-  picturePath: ToolContext["picturePath"];
   approve(reasons: string[], code: string, signal: AbortSignal): Promise<boolean>;
   emit(event: AgentEvent): void;
+  /** Called when the conversation so far is in a state that can be saved. */
+  checkpoint(): void;
 }
 
 export class Agent {
   readonly #options: AgentOptions;
-  #steps = 0;
 
   constructor(options: AgentOptions) {
     this.#options = options;
@@ -32,10 +32,32 @@ export class Agent {
 
   /** Works on one request until it is done. Throws if the model cannot be reached. */
   async run(request: string, signal: AbortSignal): Promise<void> {
-    const { model, emit } = this.#options;
+    const provided = new Map<string, string>(); // steps the provider runs, by its own id
+    try {
+      await this.#work(request, provided, signal);
+    } finally {
+      for (const id of provided.values()) this.#options.emit({ type: "step-done", id, failed: true, detail: "This did not finish.", pictures: [] });
+    }
+  }
+
+  async #work(request: string, provided: Map<string, string>, signal: AbortSignal): Promise<void> {
+    const { model, emit, checkpoint } = this.#options;
+    const watch: Watcher = {
+      text: (text) => emit({ type: "text", text }),
+      step(providerId, label) {
+        const id = crypto.randomUUID();
+        provided.set(providerId, id);
+        emit({ type: "step", id, label, code: null });
+      },
+      stepDone(providerId, failed, detail) {
+        const id = provided.get(providerId);
+        if (id) emit({ type: "step-done", id, failed, detail, pictures: [] });
+        provided.delete(providerId);
+      },
+    };
     model.addUserMessage(request);
     for (let turn = 0; turn < MAX_TURNS; turn++) {
-      const { toolCalls, stop } = await model.respond((text) => emit({ type: "text", text }), signal);
+      const { toolCalls, stop } = await model.respond(watch, signal);
       let lost = false;
       if (toolCalls.length) {
         const results: ToolResult[] = [];
@@ -52,6 +74,7 @@ export class Agent {
           }
         }
         model.addToolResults(results);
+        checkpoint();
       }
       signal.throwIfAborted();
       if (lost) return emit({ type: "notice", text: "The connection to Blender was lost. Open Blender again, then tell me to continue." });
@@ -67,7 +90,7 @@ export class Agent {
   }
 
   async #runTool(call: ToolCall, signal: AbortSignal): Promise<{ result: ToolResult; disconnected: boolean }> {
-    const { tools, emit, picturePath, approve } = this.#options;
+    const { tools, emit, picturePath, exportModel, web, approve } = this.#options;
     const fail = (text: string, disconnected = false) => ({ result: { id: call.id, text, failed: true }, disconnected });
 
     const tool = tools.find(({ name }) => name === call.name);
@@ -78,7 +101,7 @@ export class Agent {
       return fail(`The input was not valid, so nothing ran. ${problems.join("; ")}`);
     }
 
-    const id = String(++this.#steps);
+    const id = crypto.randomUUID();
     emit({ type: "step", id, label: tool.label(parsed.data), code: tool.code?.(parsed.data) ?? null });
     const finish = (failed: boolean, detail: string, pictures: Picture[] = []) =>
       emit({ type: "step-done", id, failed, detail, pictures });
@@ -86,7 +109,14 @@ export class Agent {
       const blender = this.#options.blender();
       if (!blender) throw new BridgeError("closed", "Not connected to Blender.");
       const output = await untilStopped(
-        tool.run(parsed.data, { blender, picturePath, approve: (reasons, code) => approve(reasons, code, signal) }),
+        tool.run(parsed.data, {
+          blender,
+          picturePath,
+          exportModel,
+          web,
+          signal,
+          approve: (reasons, code) => approve(reasons, code, signal),
+        }),
         signal,
       );
       finish(!!output.failed, output.text, output.pictures);

@@ -18,6 +18,8 @@ export interface Picture {
   mediaType: "image/jpeg" | "image/png";
   /** Base64. */
   data: string;
+  /** Name of the file it is kept in. Not sent to the model. */
+  file?: string;
 }
 
 export interface ToolResult {
@@ -34,12 +36,22 @@ export interface Turn {
   stop: "done" | "tools" | "length" | "refused";
 }
 
+/** What happens while a reply arrives. */
+export interface Watcher {
+  text(text: string): void;
+  /** The provider started something itself, such as a web search. */
+  step(id: string, label: string): void;
+  stepDone(id: string, failed: boolean, detail: string): void;
+}
+
 /** One conversation. History is only added to when a reply is complete. */
 export interface ChatModel {
   addUserMessage(text: string): void;
   addToolResults(results: ToolResult[]): void;
-  /** Asks for the next reply and passes on its text as it arrives. */
-  respond(onText: (text: string) => void, signal: AbortSignal): Promise<Turn>;
+  /** Asks for the next reply and passes it on as it arrives. */
+  respond(watch: Watcher, signal: AbortSignal): Promise<Turn>;
+  /** The conversation as JSON, for `ChatOptions.history`. Every tool call must have its result. */
+  readonly history: unknown[];
 }
 
 export interface ChatOptions {
@@ -47,6 +59,10 @@ export interface ChatOptions {
   model: string;
   system: string;
   tools: ToolSpec[];
+  /** Lets Claude and OpenAI search the web themselves. Local models get tools for it instead. */
+  web?: boolean;
+  /** Continues an earlier conversation. The other options must be the same as then. */
+  history?: unknown[];
   /** Replaces the provider's address. Used for local servers and tests. */
   baseURL?: string;
 }
@@ -55,6 +71,12 @@ export interface ModelList {
   models: string[];
   /** The one to select by default. */
   suggested: string | undefined;
+}
+
+/** A link to a source, in the form the chat turns into a clickable one. */
+export function sourceLink(url: string): string {
+  const name = URL.canParse(url) ? new URL(url).hostname.replace(/^www\./, "") : "source";
+  return ` ([${name}](${url.replace(/\(/g, "%28").replace(/\)/g, "%29")}))`;
 }
 
 export function parseJson(text: string): unknown {

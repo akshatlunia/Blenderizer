@@ -1,7 +1,7 @@
 // A model on the user's own computer or network, through any server with an
 // OpenAI-compatible /v1/chat/completions: Ollama, LM Studio, llama.cpp, vLLM.
 import OpenAI from "openai";
-import { type ChatModel, type ChatOptions, type ModelList, type ToolResult, type Turn, parseJson } from "./types.ts";
+import { type ChatModel, type ChatOptions, type ModelList, type ToolResult, type Turn, type Watcher, parseJson } from "./types.ts";
 
 type Message = OpenAI.ChatCompletionMessageParam;
 type Part = OpenAI.ChatCompletionContentPart;
@@ -113,12 +113,15 @@ export class LocalChat implements ChatModel {
   readonly #client: OpenAI;
   readonly #options: ChatOptions;
   readonly #messages: Message[];
-  #calls = 0;
 
   constructor(options: ChatOptions) {
     this.#options = options;
     this.#client = createClient(options.baseURL, options.apiKey);
-    this.#messages = [{ role: "system", content: options.system }];
+    this.#messages = options.history ? [...(options.history as Message[])] : [{ role: "system", content: options.system }];
+  }
+
+  get history(): unknown[] {
+    return this.#messages;
   }
 
   addUserMessage(text: string): void {
@@ -155,7 +158,7 @@ export class LocalChat implements ChatModel {
     else this.#messages.push({ role: "user", content: parts });
   }
 
-  async respond(onText: (text: string) => void, signal: AbortSignal): Promise<Turn> {
+  async respond(watch: Watcher, signal: AbortSignal): Promise<Turn> {
     const { model, tools } = this.#options;
     const stream = await this.#client.chat.completions.create(
       {
@@ -182,7 +185,7 @@ export class LocalChat implements ChatModel {
         // Hold back what could still turn out to be a "<think>" tag.
         const visible = "<think>".startsWith(text.trimStart().slice(0, 7)) && !text.includes("</think>") ? "" : withoutThinking(text);
         if (visible.length > shown.length) {
-          onText(visible.slice(shown.length));
+          watch.text(visible.slice(shown.length));
           shown = visible;
         }
       }
@@ -205,7 +208,7 @@ export class LocalChat implements ChatModel {
 
     const visible = withoutThinking(text);
     const toolCalls = calls.map(({ id, name, json }) => ({
-      id: id || `call_${++this.#calls}`,
+      id: id || `call_${crypto.randomUUID()}`,
       name,
       input: parseJson(json || "{}"),
     }));

@@ -1,9 +1,11 @@
 // The tools the model can use. All of them act on the connected Blender.
 import { readFile } from "node:fs/promises";
-import { extname } from "node:path";
+import { basename, extname } from "node:path";
 import { z } from "zod";
 import type { BlenderClient } from "../blender/client.ts";
+import type { Exported } from "../blender/files.ts";
 import type { Picture, ToolSpec } from "../llm/types.ts";
+import type { WebAccess } from "../web/access.ts";
 import { checkScript } from "./approval.ts";
 
 export interface ToolContext {
@@ -12,6 +14,11 @@ export interface ToolContext {
   picturePath(extension: "jpg" | "png"): string;
   /** Asks the user. Resolves to false if they decline or stop the request. */
   approve(reasons: string[], code: string): Promise<boolean>;
+  /** Lets the user choose where to save, then exports. Resolves to null if they cancel. */
+  exportModel(suggestedName: string, objects?: string[]): Promise<(Exported & { path: string }) | null>;
+  /** Null when the provider searches by itself, or the user turned it off. */
+  web: WebAccess | null;
+  signal: AbortSignal;
 }
 
 export interface ToolOutput {
@@ -24,8 +31,8 @@ export interface Tool<Schema extends z.ZodType = z.ZodType> {
   name: string;
   description: string;
   schema: Schema;
-  /** Of no use to a model that cannot see. */
-  forSight?: boolean;
+  /** What the model or chat must have for this tool to be offered. */
+  needs?: "sight" | "web" | "search";
   /** What the chat shows the user. */
   label(input: z.infer<Schema>): string;
   code?(input: z.infer<Schema>): string;
@@ -56,6 +63,7 @@ async function readPictures(paths: string[]): Promise<Picture[]> {
     paths.map(async (path) => ({
       mediaType: extname(path) === ".png" ? ("image/png" as const) : ("image/jpeg" as const),
       data: await readFile(path, "base64"),
+      file: basename(path),
     })),
   );
 }
@@ -135,7 +143,7 @@ export const tools: Tool[] = [
         .optional()
         .describe('"solid" (default) is fast and best for shape. "material" shows colours and materials.'),
     }),
-    forSight: true,
+    needs: "sight",
     label: ({ shading }) => (shading === "material" ? "Checking the colours and materials" : "Checking how it looks"),
     async run({ angles, objects, shading }, { blender, picturePath }) {
       const shots = angles.map((angle: Angle) => ({ angle: ANGLES[angle] as [number, number], path: picturePath("jpg") }));
@@ -153,7 +161,7 @@ export const tools: Tool[] = [
       "See the whole Blender window exactly as the user sees it, with its panels and menus. " +
       "Use it to answer questions about Blender's interface or what is on the user's screen. To check the model, use view_model.",
     schema: z.object({}),
-    forSight: true,
+    needs: "sight",
     label: () => "Looking at your Blender window",
     async run(_input, { blender, picturePath }) {
       const { file } = await blender.screenshotEditor(picturePath("png"));
@@ -171,7 +179,52 @@ export const tools: Tool[] = [
       return { text: `Undid ${undone} of ${steps} steps.`, failed: undone === 0 };
     },
   }),
+  tool({
+    name: "export_model",
+    description:
+      "Export the model as a glTF file (.glb) for game engines and other programs. The user picks the place and name in a Save window, so do not ask for them. " +
+      "Modifiers are applied. Cameras and lights are left out. Call this only when the user asks for a file.",
+    schema: z.object({
+      name: z.string().describe("Suggested file name, without the extension."),
+      objects: z.array(z.string()).optional().describe("Export only these objects and their children. Leave out to export everything visible."),
+    }),
+    label: () => "Exporting the model",
+    async run({ name, objects }, { exportModel }) {
+      const saved = await exportModel(name, objects?.length ? objects : undefined);
+      if (!saved) return { text: "The user closed the Save window, so nothing was exported.", failed: true };
+      return { text: `Saved ${basename(saved.path)}: ${saved.objects} objects, ${saved.faces} faces, ${Math.ceil(saved.bytes / 1000)} kB.` };
+    },
+  }),
+  tool({
+    name: "web_search",
+    description:
+      "Search the web. Use it to check how a real thing looks or how big it is, or to look up a Blender function you are unsure of. Returns the best few pages with a short extract from each.",
+    schema: z.object({ query: z.string().min(1) }),
+    needs: "search",
+    label: ({ query }) => `Searching the web for "${query}"`,
+    async run({ query }, { web, signal }) {
+      const results = await web!.search(query, signal);
+      return { text: results.map(({ title, url, text }) => `${title}\n${url}\n${text}`).join("\n\n") || "Nothing found." };
+    },
+  }),
+  tool({
+    name: "web_fetch",
+    description: "Read the text of one web page. Its address must come from the user, a search or a page you have read.",
+    schema: z.object({ url: z.string() }),
+    needs: "web",
+    label: ({ url }) => `Reading ${url}`,
+    async run({ url }, { web, signal }) {
+      const page = await web!.read(url, signal);
+      return { text: `${page.title}\n${page.url}\n\n${page.text}` };
+    },
+  }),
 ];
+
+/** The tools this model can use in this chat. */
+export function usableTools({ sight, web }: { sight: boolean; web: WebAccess | null }): Tool[] {
+  const has = { sight, web: !!web, search: !!web?.canSearch };
+  return tools.filter(({ needs }) => !needs || has[needs]);
+}
 
 export function toolSpec({ name, description, schema }: Tool): ToolSpec {
   const { $schema: _, ...json } = z.toJSONSchema(schema, { io: "input" });

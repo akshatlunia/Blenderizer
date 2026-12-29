@@ -9,6 +9,10 @@ const working = byId("working");
 let reply: { element: HTMLElement; text: string } | null = null;
 const steps = new Map<string, { element: HTMLDetailsElement; mark: HTMLElement }>();
 const approvals = new Map<string, HTMLElement>();
+/** Buttons that put the scene back, by saved copy. */
+const restores = new Map<string, HTMLButtonElement>();
+let lastUserMessage: HTMLElement | null = null;
+let onRestore: (copy: string) => void = () => {};
 
 /** Follows new content, unless the user has scrolled up to read. */
 function add(change: () => void): void {
@@ -21,13 +25,26 @@ export function clearLog(): void {
   log.replaceChildren();
   steps.clear();
   approvals.clear();
-  reply = null;
+  restores.clear();
+  reply = lastUserMessage = null;
 }
 
-export function showUserMessage(text: string): void {
-  reply = null;
-  log.append(make("p", "user", text));
-  scroll.scrollTop = scroll.scrollHeight;
+export function setRestoreHandler(handler: (copy: string) => void): void {
+  onRestore = handler;
+}
+
+/** The scene can only be put back while nothing else is going on. */
+export function enableRestores(on: boolean): void {
+  for (const button of restores.values()) button.disabled = !on;
+}
+
+function restoreButton(copy: string, label: string): HTMLButtonElement {
+  const button = make("button", "link", label);
+  button.type = "button";
+  button.disabled = true; // until the request ends
+  button.addEventListener("click", () => onRestore(copy));
+  restores.set(copy, button);
+  return button;
 }
 
 export function showNotice(text: string, error = false): void {
@@ -37,6 +54,33 @@ export function showNotice(text: string, error = false): void {
 
 export function showEvent(event: ChatEvent): void {
   switch (event.type) {
+    case "user":
+      reply = null;
+      lastUserMessage = make("div", "user", make("p", "", event.text));
+      log.append(lastUserMessage);
+      scroll.scrollTop = scroll.scrollHeight;
+      return;
+    case "copy":
+      return add(() => lastUserMessage?.append(restoreButton(event.id, "Go back to before this")));
+    case "copies-deleted":
+      for (const id of event.ids) {
+        restores.get(id)?.remove();
+        restores.delete(id);
+      }
+      return;
+    case "restored": {
+      reply = null;
+      const notice = make("p", "notice", event.text, " ");
+      if (event.copy) notice.append(restoreButton(event.copy, "Undo this"));
+      return add(() => log.append(notice));
+    }
+    case "exported": {
+      reply = null;
+      const button = make("button", "link", "Show in folder");
+      button.type = "button";
+      button.addEventListener("click", () => void window.blenderizer.showExport(event.path));
+      return add(() => log.append(make("p", "notice", event.text, " ", button)));
+    }
     case "text":
       return showText(event.text);
     case "step": {
@@ -54,7 +98,7 @@ export function showEvent(event: ChatEvent): void {
       step.mark.textContent = event.failed ? "✕" : "✓";
       step.mark.title = event.failed ? "Did not work" : "Done";
       return add(() => {
-        step.element.append(make("pre", "", event.detail));
+        step.element.append(make("pre", "", ...formatText(event.detail)));
         if (event.pictures.length) step.element.after(showPictures(event.pictures));
       });
     }
@@ -90,6 +134,7 @@ function showPictures(pictures: { mediaType: string; data: string }[]): HTMLElem
     "div",
     "pictures",
     ...pictures.map(({ mediaType, data }) => {
+      if (!data) return make("span", "gone", "Picture deleted");
       const image = make("img");
       image.src = `data:${mediaType};base64,${data}`;
       image.alt = "The model in Blender";

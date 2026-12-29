@@ -28,6 +28,9 @@ export function explainError(provider: ProviderId, error: unknown): string {
   if (code === "insufficient_quota" || /credit balance/i.test(message)) {
     return `Your ${who} API account is out of credit. Add credit on the provider's billing page, then try again.`;
   }
+  if (status === 400 && /web (search|fetch)[^.]*not (enabled|available|supported)/i.test(message)) {
+    return `This ${who} account or model does not allow web search. Turn off "Let it use the web" in the AI model settings, then try again.`;
+  }
   if (status === 403) return `${who} does not allow this API key to do that. ${message}`;
   if (status === 404) return `${who} does not have this model, or the address is wrong. Check Settings.`;
   if (status === 429) return `${who} is limiting how often this account can ask. Wait a minute, then try again.`;

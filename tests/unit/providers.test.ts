@@ -50,9 +50,14 @@ const options = (baseURL: string, model: string): ChatOptions => ({
   tools: [{ name: "look", description: "Look", schema: { type: "object", properties: {} } }],
 });
 
-async function respond(chat: ChatModel): Promise<Turn & { text: string }> {
+async function respond(chat: ChatModel, steps: string[] = []): Promise<Turn & { text: string }> {
   let text = "";
-  return { ...(await chat.respond((part) => (text += part), new AbortController().signal)), text };
+  const watch = {
+    text: (part: string) => void (text += part),
+    step: (id: string, label: string) => void steps.push(`${id}: ${label}`),
+    stepDone: (id: string, failed: boolean, detail: string) => void steps.push(`${id} ${failed ? "failed" : "done"}: ${detail}`),
+  };
+  return { ...(await chat.respond(watch, new AbortController().signal)), text };
 }
 
 const RESULT = { text: "Seen", pictures: [{ mediaType: "image/jpeg" as const, data: "QUJD" }] };
@@ -111,10 +116,54 @@ test("Claude: a refused reply leaves no trace, and a cut-off one runs nothing", 
   assert.equal(cut.toolCalls.length, 1);
 });
 
+const search = (id: string, query: string): [object, object] => [
+  { type: "server_tool_use", id, name: "web_search", input: {} },
+  { type: "input_json_delta", partial_json: JSON.stringify({ query }) },
+];
+const found = (id: string) => ({ type: "web_search_tool_result", tool_use_id: id, content: [{ type: "web_search_result", title: "Mugs", url: "https://www.mugs.example/a_(b)", encrypted_content: "x", page_age: null }] });
+
+test("Claude: shows its web searches with their sources", async (t) => {
+  const cite = { type: "citations_delta", citation: { type: "web_search_result_location", url: "https://www.mugs.example/a_(b)", title: "Mugs", encrypted_index: "i", cited_text: "c" } };
+  const { url, requests } = await fakeServer(t, [
+    claude("pause_turn", [{ type: "text", text: "" }, { type: "text_delta", text: "Checking." }], search("s1", "mug size")),
+    claude(
+      "end_turn",
+      [found("s1")],
+      [{ type: "text", text: "" }, { type: "text_delta", text: "Mugs are " }],
+      [{ type: "text", text: "", citations: [] }, { type: "text_delta", text: "10 cm tall" }, cite, cite],
+      [{ type: "text", text: "" }, { type: "text_delta", text: ", usually." }],
+    ),
+  ]);
+  const chat = new ClaudeChat({ ...options(url, "claude-opus-5-6"), web: true });
+  chat.addUserMessage("How big is a mug?");
+  const steps: string[] = [];
+  const turn = await respond(chat, steps);
+  assert.equal(turn.text, "Checking.Mugs are 10 cm tall ([mugs.example](https://www.mugs.example/a_%28b%29)), usually.");
+  assert.deepEqual(steps, ['s1: Searching the web for "mug size"', "s1 done: Mugs\nhttps://www.mugs.example/a_(b)"]);
+  assert.deepEqual(requests[0].tools.slice(1).map((tool: any) => [tool.name, tool.allowed_callers]), [["web_search", ["direct"]], ["web_fetch", ["direct"]]]);
+  assert.deepEqual(requests[1].messages.map((m: any) => m.role), ["user", "assistant"]);
+  assert.equal(chat.history.length, 3);
+
+  // Without permission, the tools are not offered at all.
+  const offline = await fakeServer(t, [claude("end_turn")]);
+  await respond(new ClaudeChat(options(offline.url, "claude-opus-5-6")));
+  assert.equal(offline.requests[0].tools.length, 1);
+});
+
+test("Claude: forgets a reply that fails halfway through a search", async (t) => {
+  const { url } = await fakeServer(t, [claude("pause_turn", search("s1", "x")), { status: 400, body: {} }]);
+  const chat = new ClaudeChat({ ...options(url, "claude-opus-5-6"), web: true });
+  chat.addUserMessage("Hi");
+  await assert.rejects(respond(chat));
+  assert.equal(chat.history.length, 1);
+});
+
 test("Claude: drops what a declined model left unfinished", () => {
   const blocks = ["text", "thinking", "tool_use", "fallback", "thinking", "tool_use"].map((type) => ({ type }));
   assert.deepEqual(withoutAbandonedBlocks(blocks as any).map((b) => b.type), ["text", "fallback", "thinking", "tool_use"]);
   assert.equal(withoutAbandonedBlocks(blocks.slice(0, 3) as any).length, 3);
+  const searches = [{ type: "server_tool_use", id: "a" }, { type: "web_search_tool_result", tool_use_id: "a" }, { type: "server_tool_use", id: "b" }, { type: "fallback" }];
+  assert.deepEqual(withoutAbandonedBlocks(searches as any), [searches[0], searches[1], searches[3]]);
 });
 
 test("Claude: offers only models that work with these settings", async (t) => {
@@ -146,6 +195,30 @@ test("OpenAI: calls tools and returns pictures with its reasoning", async (t) =>
   assert.deepEqual(requests[0].include, ["reasoning.encrypted_content"]);
   assert.deepEqual(requests[1].input.slice(1, 3), output);
   assert.equal(requests[1].input[3].output[1].image_url, "data:image/jpeg;base64,QUJD");
+});
+
+test("OpenAI: shows its web searches with their sources", async (t) => {
+  const call = { type: "web_search_call", id: "w1", status: "completed", action: { type: "search", queries: ["mug size"], sources: [{ type: "url", url: "https://a.example/" }] } };
+  const cite = (url: string) => ({ type: "url_citation", url, title: "A", start_index: 0, end_index: 1 });
+  const text = "10 cm ([a.example](https://a.example/))";
+  const part = { type: "output_text", text, annotations: [cite("https://a.example/"), cite("https://b.example/")] };
+  const { url, requests } = await fakeServer(t, [
+    [
+      { type: "response.output_item.added", item: { type: "web_search_call", id: "w1", status: "in_progress" } },
+      { type: "response.output_item.done", item: call },
+      { type: "response.content_part.added", part: { type: "output_text", text: "", annotations: [] } },
+      { type: "response.output_text.delta", delta: text },
+      { type: "response.content_part.done", part },
+      { type: "response.completed", response: { output: [call] } },
+    ],
+  ] as Reply[]);
+  const chat = new OpenAIChat({ ...options(url, "gpt-6.2-sol"), web: true });
+  chat.addUserMessage("How big is a mug?");
+  const steps: string[] = [];
+  assert.equal((await respond(chat, steps)).text, `${text} ([b.example](https://b.example/))`);
+  assert.deepEqual(steps, ["w1: Searching the web", 'w1 done: Searched for "mug size"\n\nhttps://a.example/']);
+  assert.equal(requests[0].tools[1].type, "web_search");
+  assert.ok(requests[0].include.includes("web_search_call.action.sources"));
 });
 
 test("OpenAI: offers only current chat models", async (t) => {
@@ -228,6 +301,8 @@ test("explains failures in plain words", async (t) => {
   chat.addUserMessage("Hi");
   const wrongKey = await respond(chat).catch((error: unknown) => explainError("claude", error));
   assert.match(wrongKey as string, /did not accept the API key/);
+  const noWeb = { status: 400, message: "Web search is not enabled for this organization." };
+  assert.match(explainError("claude", noWeb), /Turn off "Let it use the web"/);
   const offline = await checkLocalModel("http://127.0.0.1:9/v1", "", "m").catch((error: unknown) => explainError("local", error));
   assert.match(offline as string, /Could not reach the model server/);
 });

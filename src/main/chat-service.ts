@@ -1,23 +1,37 @@
-// The chat behind the window: the current model, conversation and pictures.
-import { mkdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+// The chat behind the window: the current model, conversation and saved copies.
+import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import { Agent } from "../agent/agent.ts";
 import { systemPrompt } from "../agent/prompt.ts";
-import { toolSpec, tools } from "../agent/tools.ts";
+import { toolSpec, usableTools } from "../agent/tools.ts";
 import type { BlenderClient } from "../blender/client.ts";
+import { type Exported, exportGlb, restoreCopy, saveCopy } from "../blender/files.ts";
 import { createChat, explainError, listModels } from "../llm/index.ts";
 import { checkLocalModel, normalizeUrl } from "../llm/local.ts";
-import type { ChatEvent, ModelChoices, ProviderInput, Result } from "../shared.ts";
+import type { ChatEvent, ChatSummary, ModelChoices, ProviderChoice, ProviderInput, Result } from "../shared.ts";
+import { type Page, WebAccess } from "../web/access.ts";
+import { searchTavily } from "../web/search.ts";
+import { type ChatRecord, type ChatStore, recap } from "./chat-store.ts";
 import type { SettingsStore } from "./settings.ts";
 
 /** Instructions, tools, one script and one picture need about this much. */
 const MIN_CONTEXT = 16_000;
 
+/** Saved with the chat, so that it looks the same when it is opened again. */
+const SAVED = new Set<ChatEvent["type"]>(["user", "text", "step", "step-done", "notice", "error", "copy", "copies-deleted", "restored", "exported"]);
+
+const REOPENED = "The user has reopened this chat. Blender may have a different scene open now, so call get_scene first.";
+
+const done: Result = { ok: true, value: undefined };
+const failed = (message: string) => ({ ok: false as const, message });
+
 export interface ChatServiceOptions {
   settings: SettingsStore;
+  store: ChatStore;
   blender: { readonly client: BlenderClient | null; readonly blenderVersion: string | null };
-  /** For the pictures the model looks at. Emptied when a chat ends. */
-  picturesFolder: string;
+  /** Shows a Save window. Resolves to null if the user cancels. */
+  askWhereToSave(name: string): Promise<string | null>;
+  readPage(url: string, signal: AbortSignal): Promise<Page>;
   emit(event: ChatEvent): void;
   /** Keeps the computer from sleeping until the returned function is called. */
   stayAwake(): () => void;
@@ -25,11 +39,13 @@ export interface ChatServiceOptions {
 
 export class ChatService {
   readonly #options: ChatServiceOptions;
-  #agent: Agent | null = null;
-  #running: { abort: AbortController; done: Promise<void> } | null = null;
+  #chat: ChatRecord | null = null;
+  /** Whether anything was asked since the chat was opened. */
+  #used = false;
+  #agent: { agent: Agent; web: WebAccess | null; checkpoint(): void } | null = null;
+  #running: { abort: AbortController; done: Promise<unknown> } | null = null;
   #approvals = new Map<string, (allow: boolean) => void>();
-  #pictures = 0;
-  #questions = 0;
+  #exports = new Set<string>();
 
   constructor(options: ChatServiceOptions) {
     this.#options = options;
@@ -37,29 +53,43 @@ export class ChatService {
 
   /** Starts working and returns at once. Progress arrives as events. */
   async send(text: string): Promise<Result> {
-    if (this.#running) return { ok: false, message: "Still working on the last request." };
-    const { settings, blender, emit } = this.#options;
+    if (this.#running) return failed("Still working on the last request.");
+    const { settings, blender, store } = this.#options;
     const { provider } = settings.view();
-    if (!provider) return { ok: false, message: "Choose an AI model first." };
-    if (!blender.client) return { ok: false, message: "Blender is not connected." };
+    if (!provider) return failed("Choose an AI model first.");
+    const { client } = blender;
+    if (!client) return failed("Blender is not connected.");
 
-    const abort = new AbortController();
+    const chat = (this.#chat ??= store.create(text));
+    this.#used = true;
+    const earlier = [...chat.events];
+    this.#emit({ type: "user", text });
+
     const letSleep = this.#options.stayAwake();
-    const work = async () => {
+    void this.#exclusively(async (signal) => {
       try {
-        this.#agent ??= await this.#createAgent();
-        await this.#agent.run(text, abort.signal);
+        const copy = await this.#saveCopy(client, chat, `before “${text.length > 60 ? `${text.slice(0, 59)}…` : text}”`).catch((error: Error) => {
+          this.#emit({ type: "notice", text: `The scene could not be saved first, so this request cannot be reversed in one click. ${error.message}` });
+        });
+        if (copy) this.#emit({ type: "copy", id: copy });
+        await this.#pruneCopies(chat);
+        signal.throwIfAborted();
+
+        const { agent, web, retell } = await this.#prepareAgent(chat, earlier);
+        web?.allowFrom(text);
+        const notes = [chat.note, retell].filter(Boolean).map((note) => `[Note from the app: ${note}]\n\n`);
+        chat.note = "";
+        await agent.run(notes.join("") + text, signal);
       } catch (error) {
-        if (abort.signal.aborted) emit({ type: "notice", text: "Stopped. Blender may still finish the step it was on." });
-        else emit({ type: "error", text: explainError(provider, error) });
+        if (signal.aborted) this.#emit({ type: "notice", text: "Stopped. Blender may still finish the step it was on." });
+        else this.#emit({ type: "error", text: explainError(provider, error) });
       } finally {
         letSleep();
-        this.#running = null;
-        emit({ type: "idle" });
+        this.#agent?.checkpoint();
+        await this.#save();
       }
-    };
-    this.#running = { abort, done: work() };
-    return { ok: true, value: undefined };
+    }).finally(() => this.#options.emit({ type: "idle" }));
+    return done;
   }
 
   async stop(): Promise<void> {
@@ -67,10 +97,156 @@ export class ChatService {
     await this.#running?.done;
   }
 
+  /** Closes the current chat, and deals with its files as the user prefers. */
   async newChat(): Promise<void> {
     await this.stop();
-    this.#agent = null;
-    await rm(this.#options.picturesFolder, { recursive: true, force: true, maxRetries: 3 });
+    const { settings, store, emit } = this.#options;
+    const chat = this.#chat;
+    const used = this.#used;
+    this.#chat = this.#agent = null;
+    this.#used = false;
+    if (!chat || !used) return;
+    const { cleanUp } = settings.view();
+    const bytes = await store.filesSize(chat.id);
+    if (!bytes || cleanUp === "keep") return;
+    if (cleanUp === "delete") return store.deleteFiles(chat.id);
+    emit({ type: "clean-up", chat: { id: chat.id, title: chat.title, updatedAt: chat.updatedAt, bytes } });
+  }
+
+  listChats(): Promise<ChatSummary[]> {
+    return this.#options.store.list();
+  }
+
+  async openChat(id: string): Promise<Result<ChatEvent[]>> {
+    const { store } = this.#options;
+    await this.newChat();
+    try {
+      const chat = await store.read(id);
+      const events = await store.eventsToShow(chat);
+      chat.note ||= REOPENED;
+      this.#chat = chat;
+      for (const event of events) if (event.type === "exported") this.#exports.add(event.path);
+      return { ok: true, value: events };
+    } catch {
+      return failed("This chat could not be opened.");
+    }
+  }
+
+  async deleteChat(id: string): Promise<void> {
+    if (id === this.#chat?.id) {
+      await this.stop();
+      this.#chat = this.#agent = null;
+      this.#used = false;
+    }
+    await this.#options.store.delete(id);
+  }
+
+  async finishChat(id: string, deleteFiles: boolean): Promise<void> {
+    if (deleteFiles && id !== this.#chat?.id) await this.#options.store.deleteFiles(id);
+  }
+
+  /** Puts the scene back to a saved copy, after saving how it is now. */
+  async restore(id: string): Promise<Result> {
+    if (this.#running) return failed("Wait until the current request is finished.");
+    const { client } = this.#options.blender;
+    const chat = this.#chat;
+    const copy = chat?.copies[id];
+    if (!client) return failed("Blender is not connected.");
+    if (!chat || !copy) return failed("That saved copy is gone.");
+    return this.#exclusively(async () => {
+      try {
+        const now = await this.#saveCopy(client, chat, "before you went back");
+        await restoreCopy(client, this.#options.store.copyPath(chat.id, id), copy);
+        const saveAs = copy.file && !copy.named ? ` Blender treats it as a new file, so use File > Save As to save it as ${basename(copy.file)}.` : "";
+        this.#emit({ type: "restored", text: `Blender is back to how it was ${copy.label}.${saveAs}`, copy: now });
+        chat.note = `The user has put the Blender scene back to how it was ${copy.label}. Call get_scene to see what is there now.`;
+        this.#used = true;
+        await this.#pruneCopies(chat);
+        await this.#save();
+        return done;
+      } catch (error) {
+        return failed(`The scene could not be put back. ${(error as Error).message}`);
+      }
+    });
+  }
+
+  async exportModel(): Promise<Result> {
+    if (this.#running) return failed("Wait until the current request is finished.");
+    const { client } = this.#options.blender;
+    if (!client) return failed("Blender is not connected.");
+    return this.#exclusively(async () => {
+      try {
+        const { file } = await client.getScene({ limit: 0 });
+        await this.#export(client, file ? basename(file, ".blend") : "model");
+        await this.#save();
+        return done;
+      } catch (error) {
+        return failed(`The model could not be exported. ${(error as Error).message}`);
+      }
+    });
+  }
+
+  /** Whether this file came from the app, so that its folder may be shown. */
+  isExport(path: string): boolean {
+    return this.#exports.has(path);
+  }
+
+  async #export(client: BlenderClient, name: string, objects?: string[]): Promise<(Exported & { path: string }) | null> {
+    const path = await this.#options.askWhereToSave(name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim().slice(0, 80) || "model");
+    if (!path) return null;
+    const saved = await exportGlb(client, path, objects);
+    this.#exports.add(path);
+    const size = saved.bytes < 1e6 ? `${Math.ceil(saved.bytes / 1e3)} kB` : `${(saved.bytes / 1e6).toFixed(1)} MB`;
+    this.#emit({ type: "exported", text: `Saved ${basename(path)} (${saved.faces.toLocaleString("en-US")} faces, ${size}).`, path });
+    return { ...saved, path };
+  }
+
+  async #exclusively<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const abort = new AbortController();
+    const result = work(abort.signal);
+    this.#running = { abort, done: result.catch(() => {}) };
+    try {
+      return await result;
+    } finally {
+      this.#running = null;
+    }
+  }
+
+  /** Shows an event and remembers it with the chat. */
+  #emit(event: ChatEvent): void {
+    this.#options.emit(event);
+    const chat = this.#chat;
+    if (!chat || !SAVED.has(event.type)) return;
+    const last = chat.events.at(-1);
+    if (event.type === "text" && last?.type === "text") last.text += event.text;
+    else if (event.type === "text") chat.events.push({ ...event });
+    else if (event.type === "step-done") {
+      chat.events.push({ ...event, pictures: event.pictures.map((picture) => ({ ...picture, data: "" })) });
+      void this.#save();
+    } else chat.events.push(event);
+  }
+
+  async #save(): Promise<void> {
+    const chat = this.#chat;
+    if (!chat) return;
+    chat.updatedAt = Date.now();
+    if (this.#agent?.web) chat.addresses = this.#agent.web.known;
+    try {
+      await this.#options.store.save(chat);
+    } catch (error) {
+      this.#options.emit({ type: "error", text: `This chat could not be saved. ${(error as Error).message}` });
+    }
+  }
+
+  async #saveCopy(client: BlenderClient, chat: ChatRecord, label: string): Promise<string> {
+    const id = crypto.randomUUID();
+    chat.copies[id] = { ...(await saveCopy(client, this.#options.store.copyPath(chat.id, id))), label };
+    return id;
+  }
+
+  async #pruneCopies(chat: ChatRecord): Promise<void> {
+    const ids = await this.#options.store.pruneCopies(chat);
+    if (ids.length) this.#emit({ type: "copies-deleted", ids });
   }
 
   answerApproval(id: string, allow: boolean): void {
@@ -91,7 +267,7 @@ export class ChatService {
     }
   }
 
-  async saveProvider(input: ProviderInput & { model: string }): Promise<Result<string | undefined>> {
+  async saveProvider(input: ProviderChoice): Promise<Result<string | undefined>> {
     const { provider, model } = input;
     try {
       const { key, url } = this.#resolve(input);
@@ -108,7 +284,9 @@ export class ChatService {
         } else if (!images) warning = "This model cannot see pictures, so it will build without checking the result by eye.";
       }
       await this.newChat();
-      await this.#options.settings.use(provider, { model, url, images, key });
+      const { settings } = this.#options;
+      const searchKey = provider === "local" ? input.searchKey.trim() || settings.key("local", "searchKey") : "";
+      await settings.use(provider, { model, url, images, key, web: input.web, searchKey });
       return { ok: true, value: warning };
     } catch (error) {
       return { ok: false, message: explainError(provider, error) };
@@ -124,31 +302,57 @@ export class ChatService {
     return { key: key.trim() || saved, url: address };
   }
 
-  async #createAgent(): Promise<Agent> {
-    const { settings, blender, picturesFolder, emit } = this.#options;
+  /** Continues the model's own record of the chat if there is one, or else retells the chat to it. */
+  async #prepareAgent(chat: ChatRecord, earlier: ChatEvent[]) {
+    if (this.#agent) return { ...this.#agent, retell: "" };
+    const { settings, store, blender, readPage } = this.#options;
     const view = settings.view();
     const provider = view.provider!;
-    const { model, url, images } = view.providers[provider];
-    await mkdir(picturesFolder, { recursive: true });
-    const usable = tools.filter((tool) => images || !tool.forSight);
-    return new Agent({
-      model: createChat(provider, {
-        apiKey: settings.key(provider),
-        model,
-        system: systemPrompt({ blenderVersion: blender.blenderVersion ?? "5", canSee: images, recipes: provider === "local" }),
-        tools: usable.map(toolSpec),
-        ...(provider === "local" && { baseURL: url }),
+    const { model, url, images, web: allowWeb } = view.providers[provider];
+    const local = provider === "local";
+    const searchKey = settings.key("local", "searchKey");
+    const web =
+      local && allowWeb
+        ? new WebAccess({ search: searchKey ? (query, signal) => searchTavily(searchKey, query, signal) : null, read: readPage, known: chat.addresses })
+        : null;
+    const tools = usableTools({ sight: images, web });
+    const options = {
+      apiKey: settings.key(provider),
+      model,
+      system: systemPrompt({
+        blenderVersion: blender.blenderVersion ?? "5",
+        canSee: images,
+        web: allowWeb && (!local || !!searchKey),
+        recipes: local,
       }),
-      tools: usable,
+      tools: tools.map(toolSpec),
+      web: allowWeb && !local,
+      ...(local && { baseURL: url }),
+    };
+    // A record only works with exactly the same model, instructions and account.
+    const fingerprint = createHash("sha256").update(JSON.stringify([provider, options])).digest("hex");
+    const saved = earlier.length ? await store.readHistory(chat.id) : null;
+    const usable = saved?.fingerprint === fingerprint;
+    const chatModel = createChat(provider, { ...options, ...(usable && { history: saved.messages }) });
+    const checkpoint = () => void store.saveHistory(chat.id, { fingerprint, messages: chatModel.history }).catch(() => {});
+    const agent = new Agent({
+      model: chatModel,
+      tools,
+      web,
       blender: () => blender.client,
-      picturePath: (extension) => join(picturesFolder, `${++this.#pictures}.${extension}`),
+      picturePath: (extension) => store.newPicturePath(chat.id, extension),
+      exportModel: (name, objects) => this.#export(blender.client!, name, objects),
       approve: (reasons, code, signal) => this.#ask(reasons, code, signal),
-      emit,
+      emit: (event) => this.#emit(event),
+      checkpoint,
     });
+    this.#agent = { agent, web, checkpoint };
+    const told = usable ? "" : recap(earlier);
+    return { ...this.#agent, retell: told && `This is what was said and done earlier in this chat.\n${told}` };
   }
 
   #ask(reasons: string[], code: string, signal: AbortSignal): Promise<boolean> {
-    const id = String(++this.#questions);
+    const id = crypto.randomUUID();
     return new Promise((resolve) => {
       const answer = (allow: boolean) => {
         this.#approvals.delete(id);

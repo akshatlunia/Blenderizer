@@ -140,7 +140,7 @@ export class BlenderClient extends EventEmitter<{ close: [] }> {
   }
 
   /** Runs a script as one undo step, and takes its changes back if it fails. */
-  runPython(code: string, options: { label?: string; readOnly?: boolean } = {}, timeoutMs?: number) {
+  runPython(code: string, options: { label?: string | undefined; readOnly?: boolean } = {}, timeoutMs?: number) {
     const params = { code, label: options.label, read_only: options.readOnly };
     return this.request("run_python", params, timeoutMs) as Promise<ScriptResult>;
   }

@@ -1,11 +1,19 @@
 // Claude, through the Messages API.
 import Anthropic from "@anthropic-ai/sdk";
-import type { ChatModel, ChatOptions, ModelList, ToolCall, ToolResult, Turn } from "./types.ts";
+import { type ChatModel, type ChatOptions, type ModelList, type ToolCall, type ToolResult, type Turn, type Watcher, parseJson, sourceLink } from "./types.ts";
 
 type Block = Anthropic.Beta.BetaContentBlock;
 
 const DEFAULT_MODEL = "claude-opus-5-6";
 const MAX_TOKENS = 64_000;
+/** A long web search is delivered in parts. */
+const MAX_PARTS = 8;
+
+/** Called directly, so that the chat can show each search and page. */
+const WEB_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
+  { type: "web_search_20260318", name: "web_search", allowed_callers: ["direct"], max_uses: 8 },
+  { type: "web_fetch_20260318", name: "web_fetch", allowed_callers: ["direct"], max_uses: 8, max_content_tokens: 20_000 },
+];
 
 function createClient(apiKey: string, baseURL = "https://api.anthropic.com"): Anthropic {
   // Everything is explicit so that environment variables cannot redirect the key.
@@ -29,22 +37,50 @@ export async function listClaudeModels(apiKey: string, baseURL?: string): Promis
 }
 
 /**
- * If another model took over partway, the first model's thinking and tool
- * calls must not be sent back.
+ * If another model took over partway, the first model's thinking and
+ * unanswered tool calls must not be sent back.
  */
 export function withoutAbandonedBlocks(content: Block[]): Block[] {
   const handover = content.findLastIndex((block) => block.type === "fallback");
-  return content.filter((block, i) => i >= handover || block.type === "text" || block.type === "fallback");
+  const isResult = (block: Block) => block.type === "web_search_tool_result" || block.type === "web_fetch_tool_result";
+  const answered = new Set(content.filter(isResult).map((block) => (block as { tool_use_id: string }).tool_use_id));
+  return content.filter(
+    (block, i) =>
+      i >= handover ||
+      block.type === "text" ||
+      block.type === "fallback" ||
+      isResult(block) ||
+      (block.type === "server_tool_use" && answered.has(block.id)),
+  );
+}
+
+/** What the chat shows about a finished search or page. */
+function describeWebResult(block: Block): { failed: boolean; detail: string } | null {
+  if (block.type === "web_search_tool_result") {
+    if (!Array.isArray(block.content)) return { failed: true, detail: `The search did not work (${block.content.error_code}).` };
+    return { failed: false, detail: block.content.map(({ title, url }) => `${title}\n${url}`).join("\n\n") || "Nothing found." };
+  }
+  if (block.type === "web_fetch_tool_result") {
+    const { content } = block;
+    if (content.type !== "web_fetch_result") return { failed: true, detail: `The page could not be read (${content.error_code}).` };
+    return { failed: false, detail: [content.content.title, content.url].filter(Boolean).join("\n") };
+  }
+  return null;
 }
 
 export class ClaudeChat implements ChatModel {
   readonly #client: Anthropic;
   readonly #options: ChatOptions;
-  readonly #messages: Anthropic.Beta.BetaMessageParam[] = [];
+  readonly #messages: Anthropic.Beta.BetaMessageParam[];
 
   constructor(options: ChatOptions) {
     this.#options = options;
     this.#client = createClient(options.apiKey, options.baseURL);
+    this.#messages = [...((options.history as Anthropic.Beta.BetaMessageParam[]) ?? [])];
+  }
+
+  get history(): unknown[] {
+    return this.#messages;
   }
 
   addUserMessage(text: string): void {
@@ -69,10 +105,25 @@ export class ClaudeChat implements ChatModel {
     });
   }
 
-  async respond(onText: (text: string) => void, signal: AbortSignal): Promise<Turn> {
+  async respond(watch: Watcher, signal: AbortSignal): Promise<Turn> {
+    const before = this.#messages.length;
+    try {
+      for (let part = 0; part < MAX_PARTS; part++) {
+        const turn = this.#finish(await this.#request(watch, signal));
+        if (turn?.stop === "refused") this.#messages.length = before;
+        if (turn) return turn;
+      }
+      throw new Error("The web search went on for too long. Try asking for something more specific.");
+    } catch (error) {
+      this.#messages.length = before; // an unfinished reply cannot be built on
+      throw error;
+    }
+  }
+
+  async #request(watch: Watcher, signal: AbortSignal): Promise<Anthropic.Beta.BetaMessage> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return this.#finish(await this.#stream(onText, signal));
+        return await this.#stream(watch, signal);
       } catch (error) {
         // The SDK throws a plain error when a tool input is not readable JSON
         // or the connection drops partway. Nothing was added, so ask again.
@@ -81,8 +132,8 @@ export class ClaudeChat implements ChatModel {
     }
   }
 
-  async #stream(onText: (text: string) => void, signal: AbortSignal): Promise<Anthropic.Beta.BetaMessage> {
-    const { model, system, tools } = this.#options;
+  async #stream(watch: Watcher, signal: AbortSignal): Promise<Anthropic.Beta.BetaMessage> {
+    const { model, system, tools, web } = this.#options;
     const small = model.startsWith("claude-haiku"); // lacks the two beta features
     const stream = this.#client.beta.messages.stream(
       {
@@ -90,12 +141,15 @@ export class ClaudeChat implements ChatModel {
         max_tokens: MAX_TOKENS,
         system,
         messages: this.#messages,
-        tools: tools.map(({ name, description, schema }) => ({
-          name,
-          description,
-          input_schema: schema as Anthropic.Beta.BetaTool.InputSchema,
-          eager_input_streaming: true,
-        })),
+        tools: [
+          ...tools.map(({ name, description, schema }) => ({
+            name,
+            description,
+            input_schema: schema as Anthropic.Beta.BetaTool.InputSchema,
+            eager_input_streaming: true,
+          })),
+          ...(web ? WEB_TOOLS : []),
+        ],
         cache_control: { type: "ephemeral" },
         output_config: { effort: "medium" },
         ...(!small && {
@@ -109,20 +163,44 @@ export class ClaudeChat implements ChatModel {
       { signal },
     );
     let written = false; // anything at all
-    let blockWritten = false; // in this block
+    let gap = false; // the next text starts a new paragraph
+    let block: Block | undefined;
+    let json = "";
+    let sources: string[] = [];
+    let lastCited = "";
     for await (const event of stream) {
-      if (event.type === "content_block_start") blockWritten = false;
-      if (event.type !== "content_block_delta") continue;
-      const { delta } = event;
-      const text = delta.type === "text_delta" ? delta.text : delta.type === "thinking_delta" ? delta.thinking : "";
-      if (!text) continue;
-      onText(written && !blockWritten ? `\n\n${text}` : text);
-      written = blockWritten = true;
+      if (event.type === "content_block_start") {
+        // Text with sources arrives as several blocks that belong together.
+        if (event.content_block.type !== "text" || block?.type !== "text") gap = written;
+        block = event.content_block;
+        json = "";
+        sources = [];
+        const result = describeWebResult(block);
+        if (result) watch.stepDone((block as { tool_use_id: string }).tool_use_id, result.failed, result.detail);
+      } else if (event.type === "content_block_delta") {
+        const { delta } = event;
+        if (delta.type === "input_json_delta") json += delta.partial_json;
+        if (delta.type === "citations_delta" && "url" in delta.citation && delta.citation.url) sources.push(delta.citation.url);
+        const text = delta.type === "text_delta" ? delta.text : delta.type === "thinking_delta" ? delta.thinking : "";
+        if (!text) continue;
+        watch.text(gap ? `\n\n${text}` : text);
+        written = true;
+        gap = false;
+      } else if (event.type === "content_block_stop") {
+        if (block?.type === "server_tool_use") {
+          const { query, url } = (parseJson(json) ?? {}) as { query?: string; url?: string };
+          watch.step(block.id, query ? `Searching the web for "${query}"` : `Reading ${url ?? "a web page"}`);
+        }
+        const cited = [...new Set(sources)];
+        if (cited.length && cited.join() !== lastCited) watch.text(cited.map(sourceLink).join(""));
+        if (cited.length) lastCited = cited.join();
+      }
     }
     return stream.finalMessage();
   }
 
-  #finish(message: Anthropic.Beta.BetaMessage): Turn {
+  /** Adds the reply to the history. Null means that the rest of it is still to come. */
+  #finish(message: Anthropic.Beta.BetaMessage): Turn | null {
     if (message.stop_reason === "refusal") return { toolCalls: [], stop: "refused" };
     const content = withoutAbandonedBlocks(message.content);
     if (content.length) {
@@ -131,6 +209,7 @@ export class ClaudeChat implements ChatModel {
     const toolCalls: ToolCall[] = content
       .filter((block) => block.type === "tool_use")
       .map(({ id, name, input }) => ({ id, name, input }));
+    if (message.stop_reason === "pause_turn") return null;
     if (message.stop_reason === "tool_use") return { toolCalls, stop: "tools" };
     return { toolCalls, stop: message.stop_reason === "end_turn" ? "done" : "length" };
   }

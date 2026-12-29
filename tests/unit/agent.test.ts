@@ -16,12 +16,16 @@ function setup(turns: Turn[], runPython: (code: string) => Promise<object>, allo
   const agent = new Agent({
     tools,
     model: {
+      history: [],
       addUserMessage() {},
       addToolResults: (r) => void results.push(r),
       respond: async () => turns.shift() ?? DONE,
     },
     blender: () => ({ runPython }) as unknown as BlenderClient,
     picturePath: () => "",
+    exportModel: async () => null,
+    web: null,
+    checkpoint() {},
     approve: async (reasons) => (asked.push(reasons), allow),
     emit: (event) => void events.push(event),
   });

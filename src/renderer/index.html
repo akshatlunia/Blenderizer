@@ -9,7 +9,9 @@
   <body>
     <header>
       <p id="blender" role="status"><span class="dot"></span><span id="blender-text">Looking for Blender…</span></p>
+      <button id="export" type="button" class="quiet" title="Save the model as a file for a game engine or another program" disabled>Export</button>
       <button id="model" type="button" class="quiet">Choose AI model</button>
+      <button id="open-chats" type="button" class="quiet">Chats</button>
       <button id="new-chat" type="button" class="quiet" disabled>New chat</button>
     </header>
 
@@ -71,10 +73,41 @@
           </label>
           <button id="find" type="button" class="quiet">Find models</button>
         </div>
+        <label class="check"><input id="web" type="checkbox" /> Let it use the web</label>
+        <p id="web-note"></p>
+        <label id="search-row">Tavily search key, optional
+          <input id="search-key" type="password" autocomplete="off" spellcheck="false" />
+        </label>
         <p id="settings-message" role="status"></p>
         <div class="row end">
           <button id="cancel" type="button" class="quiet">Cancel</button>
           <button id="save" type="submit" disabled>Save and start a new chat</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="chats" aria-labelledby="chats-title">
+      <h2 id="chats-title">Chats</h2>
+      <ul id="chat-list"></ul>
+      <p id="no-chats" hidden>Your chats will appear here.</p>
+      <label>When a chat ends, its pictures and saved copies of the scene
+        <select id="clean-up">
+          <option value="ask">Ask me each time</option>
+          <option value="keep">Keep them</option>
+          <option value="delete">Delete them</option>
+        </select>
+      </label>
+      <div class="row end"><button id="close-chats" type="button" class="quiet">Close</button></div>
+    </dialog>
+
+    <dialog id="finish" aria-labelledby="finish-title">
+      <form method="dialog">
+        <h2 id="finish-title">Keep this chat's files?</h2>
+        <p id="finish-text"></p>
+        <label class="check"><input id="finish-always" type="checkbox" /> Always do this</label>
+        <div class="row end">
+          <button value="delete" class="quiet">Delete files</button>
+          <button value="keep" autofocus>Keep files</button>
         </div>
       </form>
     </dialog>
