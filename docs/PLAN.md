@@ -162,7 +162,7 @@ Measured on this machine at 768 x 576:
 1. **Foundation (built).** Bridge extension, Blender client, automated tests against a real Blender, and an empty app that installs on both architectures. *Done when a test script builds and undoes a mug through the installed bridge.*
 2. **First useful version (built).** Chat window, agent loop, Claude, and the scene, script and view tools. *Done when "make me a coffee mug" gives a recognisable mug without help.*
 3. **All providers (built, partly tested).** OpenAI, local endpoints, capability checks, settings and key storage. *Done when the same request runs on all three.* So far it has run on local models. Claude and OpenAI are tested only against stand-in servers, because a real request needs an API key.
-4. **Trust and context (partly built).** Built: web search, saved chats, saved copies and restore. Still to do: API lookup, model checks, the toggle for step explanations. *Done when a request's changes to the scene can be reversed in one click.*
+4. **Trust and context (partly built).** Built: web search, saved chats, saved copies and restore, automatic summaries of long chats (tested only against stand-in servers). Still to do: API lookup, model checks, the toggle for step explanations. *Done when a request's changes to the scene can be reversed in one click.*
 5. **Release.** Built: glTF export. Still to do: first-run setup that finds Blender and installs the bridge, rendered images, updates, licence notices for bundled libraries, installers on GitHub. *Done when someone else can install it and make a model unaided.*
 
 ## Not in the first version

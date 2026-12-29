@@ -1,7 +1,7 @@
 {
   "name": "blenderizer",
   "productName": "Blenderizer",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Build models in Blender by describing them",
   "author": "Blenderizer contributors",
   "license": "GPL-3.0-or-later",

@@ -28,6 +28,7 @@ To remove the app, use **Installed apps** in Windows Settings. Your chats and se
 - Your messages, the scene's object list, scripts and pictures of the model go to the provider you choose. The model can also take a picture of your whole Blender window. With a local model, all of this goes only to your server.
 - Web search is on by default and can be turned off under the AI model settings. Claude and ChatGPT search with their provider's own tool, which is billed for each search. A local model searches through [Tavily](https://tavily.com) with your own key.
 - A local model reads pages in a hidden window of the app that keeps nothing afterwards and cannot reach your computer or home network. It only opens addresses that came from you, a search or a page it has read. Sites that check for a human, such as Blender's own documentation, refuse it.
+- When a chat gets long, the model's copy of the older messages is replaced by a summary, so that it can go on. Claude and OpenAI do this themselves, and the app does it for local models. The chat you see stays complete.
 - Chats are saved on this computer only, in `%APPDATA%\Blenderizer\chats`, and are not encrypted. Each keeps the pictures the model looked at and the last 10 copies of your scene. When a chat ends, you can keep or delete these files.
 - The app asks before a script touches files, the network, other programs or Blender's settings, or opens another file. This is a check of the script's text. It catches ordinary cases, not a script written to get around it.
 

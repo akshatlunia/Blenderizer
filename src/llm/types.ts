@@ -73,6 +73,13 @@ export interface ModelList {
   suggested: string | undefined;
 }
 
+/** What the chat shows when older messages are replaced by a summary for the model. The user still sees them all. */
+export const COMPACTING = {
+  label: "Summarising the earlier chat to make room",
+  done: "The model now works from a summary of the older messages. You can still read all of them here.",
+  failed: "No summary was made, so the model still has the older messages.",
+};
+
 /** A link to a source, in the form the chat turns into a clickable one. */
 export function sourceLink(url: string): string {
   const name = URL.canParse(url) ? new URL(url).hostname.replace(/^www\./, "") : "source";

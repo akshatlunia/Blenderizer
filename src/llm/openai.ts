@@ -1,10 +1,12 @@
 // OpenAI, through the Responses API.
 import OpenAI from "openai";
-import { type ChatModel, type ChatOptions, type ModelList, type ToolResult, type Turn, type Watcher, parseJson, sourceLink } from "./types.ts";
+import { COMPACTING, type ChatModel, type ChatOptions, type ModelList, type ToolResult, type Turn, type Watcher, parseJson, sourceLink } from "./types.ts";
 
 type Item = OpenAI.Responses.ResponseInputItem;
 
 const DEFAULT_MODEL = "gpt-6.2-sol";
+/** Tokens at which OpenAI summarises the older messages. */
+const COMPACT_AT = 150_000;
 
 function createClient(apiKey: string, baseURL = "https://api.openai.com/v1"): OpenAI {
   // Everything is explicit so that environment variables cannot redirect the key.
@@ -89,6 +91,7 @@ export class OpenAIChat implements ChatModel {
         ],
         // OpenAI keeps no copy, so its reasoning has to be sent back each time.
         store: false,
+        context_management: [{ type: "compaction", compact_threshold: COMPACT_AT }],
         include: ["reasoning.encrypted_content", ...(web ? ["web_search_call.action.sources" as const] : [])],
         prompt_cache_key: this.#cacheKey,
         stream: true,
@@ -105,8 +108,10 @@ export class OpenAIChat implements ChatModel {
           break;
         case "response.output_item.added":
           if (event.item.type === "web_search_call") watch.step(event.item.id, "Searching the web");
+          if (event.item.type === "compaction") watch.step(event.item.id, COMPACTING.label);
           break;
         case "response.output_item.done":
+          if (event.item.type === "compaction") watch.stepDone(event.item.id, false, COMPACTING.done);
           if (event.item.type === "web_search_call") {
             watch.stepDone(event.item.id, event.item.status === "failed", describeSearch(event.item));
           }
@@ -141,8 +146,17 @@ export class OpenAIChat implements ChatModel {
     throw new Error("The connection to OpenAI ended before the reply was complete.");
   }
 
+  /** OpenAI does not need what came before its latest summary, except calls that still wait for a result. */
+  #dropSummarised(): void {
+    const latest = this.#input.findLastIndex((item) => item.type === "compaction");
+    const older = this.#input.slice(0, Math.max(latest, 0));
+    const answered = new Set(older.flatMap((item) => (item.type === "function_call_output" ? item.call_id : [])));
+    if (older.every((item) => item.type !== "function_call" || answered.has(item.call_id))) this.#input.splice(0, older.length);
+  }
+
   #finish(output: OpenAI.Responses.ResponseOutputItem[]): Turn {
     this.#input.push(...(output as Item[]));
+    this.#dropSummarised();
     const toolCalls = output
       .filter((item) => item.type === "function_call")
       .map((item) => ({ id: item.call_id, name: item.name, input: parseJson(item.arguments) }));

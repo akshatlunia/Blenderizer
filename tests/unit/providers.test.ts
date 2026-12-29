@@ -172,6 +172,39 @@ test("Claude: offers only models that work with these settings", async (t) => {
   assert.deepEqual(await listClaudeModels("k", url), { models: ids.slice(0, 3), suggested: "claude-opus-5-6" });
 });
 
+test("Claude: summarises a long chat and stops sending what the summary replaces", async (t) => {
+  const summary = { type: "compaction_delta", content: "A secret summary", encrypted_content: null };
+  const empty = { type: "compaction_delta", content: null, encrypted_content: null };
+  const compaction = { type: "compaction", content: null, encrypted_content: null };
+  const { url, requests, headers } = await fakeServer(t, [
+    claude("end_turn", [compaction, empty], [{ type: "text", text: "" }, { type: "text_delta", text: "One." }]),
+    claude("tool_use", [compaction, summary], [{ type: "tool_use", id: "t1", name: "look", input: {} }]),
+    claude("end_turn", [{ type: "text", text: "" }, { type: "text_delta", text: "Two." }]),
+  ]);
+  const chat = new ClaudeChat(options(url, "claude-opus-5-6"));
+  chat.addUserMessage("First");
+  const steps: string[] = [];
+  await respond(chat, steps);
+  assert.equal(chat.history.length, 2, "without a summary, nothing is dropped");
+  chat.addUserMessage("Second");
+  assert.equal((await respond(chat, steps)).text, "");
+  chat.addToolResults([{ id: "t1", ...RESULT }]);
+  await respond(chat);
+  assert.match(headers[0]["anthropic-beta"], /compact-2026-01-12.*server-side-fallback/);
+  assert.deepEqual(requests[0].context_management.edits, [{ type: "compact_20260112", trigger: { type: "input_tokens", value: 260_000 } }]);
+  assert.equal(steps.length, 4);
+  // Haiku has a lower limit, and no fallback.
+  const small = await fakeServer(t, [claude("end_turn", [{ type: "text", text: "" }, { type: "text_delta", text: "Hi" }])]);
+  await respond(new ClaudeChat(options(small.url, "claude-haiku-5-5")));
+  assert.equal(small.requests[0].context_management.edits[0].trigger.value, 90_000);
+  assert.equal(small.headers[0]["anthropic-beta"], "compact-2026-01-12");
+  assert.match(steps[1]!, /failed/);
+  assert.match(steps[3]!, /done/);
+  assert.ok(!steps.join().includes("secret"));
+  assert.deepEqual(requests[2].messages.map((m: any) => m.role), ["assistant", "user"]);
+  assert.equal(requests[2].messages[0].content[0].content, "A secret summary");
+});
+
 // --- OpenAI
 
 test("OpenAI: calls tools and returns pictures with its reasoning", async (t) => {
@@ -219,6 +252,29 @@ test("OpenAI: shows its web searches with their sources", async (t) => {
   assert.deepEqual(steps, ["w1: Searching the web", 'w1 done: Searched for "mug size"\n\nhttps://a.example/']);
   assert.equal(requests[0].tools[1].type, "web_search");
   assert.ok(requests[0].include.includes("web_search_call.action.sources"));
+});
+
+test("OpenAI: summarises a long chat, but keeps calls that wait for a result", async (t) => {
+  const compaction = (id: string) => ({ type: "compaction", id, encrypted_content: "x" });
+  const look = { type: "function_call", id: "f1", call_id: "c1", name: "look", arguments: "{}", status: "completed" };
+  const { url, requests } = await fakeServer(t, [
+    [
+      { type: "response.output_item.added", item: compaction("k1") },
+      { type: "response.output_item.done", item: compaction("k1") },
+      { type: "response.completed", response: { output: [look, compaction("k1")] } },
+    ],
+    [{ type: "response.completed", response: { output: [compaction("k2")] } }],
+  ]);
+  const chat = new OpenAIChat(options(url, "gpt-6.2-sol"));
+  chat.addUserMessage("Hi");
+  const steps: string[] = [];
+  await respond(chat, steps);
+  assert.deepEqual(steps.map((step) => step.split(":")[0]), ["k1", "k1 done"]);
+  assert.equal(chat.history.length, 3);
+  chat.addToolResults([{ id: "c1", ...RESULT }]);
+  await respond(chat);
+  assert.deepEqual(chat.history.map((item: any) => item.id), ["k2"]);
+  assert.equal(requests[0].context_management[0].type, "compaction");
 });
 
 test("OpenAI: offers only current chat models", async (t) => {
@@ -275,6 +331,40 @@ test("Local: keeps only the newest pictures and never two user messages in a row
   const body = JSON.stringify(requests[0]);
   assert.ok(body.includes("TkVX") && !body.includes("T0xE"));
   assert.deepEqual(requests[0].messages.map((m: any) => m.role), ["system", "user", "tool", "user", "tool", "user"]);
+});
+
+test("Local: replaces a chat that is almost too long with notes", async (t) => {
+  const answer = (content: string) => ({ status: 200, body: { choices: [{ message: { content } }] } });
+  const { url, requests } = await fakeServer(t, [
+    [call(0, "a", "look", "{}"), chunk({}, "stop")],
+    answer("<think>hm</think>The mug is called Mug."),
+    [chunk({ content: "Done" }, "stop")],
+    { status: 500, body: {} },
+    [chunk({ content: "Still here" }, "stop")],
+  ]);
+  const chat = new LocalChat(options(url, "m"));
+  chat.addUserMessage("Make a mug");
+  const steps: string[] = [];
+  await respond(chat, steps);
+  chat.addToolResults([{ id: "a", text: `START${"x".repeat(80_000)}END`, pictures: RESULT.pictures }]);
+  assert.equal(steps.length, 0);
+  assert.equal((await respond(chat, steps)).text, "Done");
+  assert.equal(steps.length, 2);
+
+  // The request for notes fits, and has no tools or pictures.
+  const asked = JSON.stringify(requests[1]);
+  assert.ok(asked.length < 10_000 && !requests[1].tools && !asked.includes("QUJD"));
+  assert.match(asked, /User: Make a mug[^]*Assistant used look[^]*START[^]*END/);
+  const { messages } = requests[2];
+  assert.deepEqual(messages.map((m: any) => m.role), ["system", "user"]);
+  assert.match(messages[1].content[0].text, /The mug is called Mug\.[^]*word for word[^]*Make a mug$/);
+  assert.ok(!JSON.stringify(messages).includes("hm</think>"));
+
+  // If the notes cannot be made, nothing is lost and it can be tried again.
+  chat.addUserMessage("y".repeat(80_000));
+  const before = structuredClone(chat.history);
+  await assert.rejects(respond(chat));
+  assert.deepEqual(chat.history, before);
 });
 
 test("Local: finds out what a model can do", async (t) => {

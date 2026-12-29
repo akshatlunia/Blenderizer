@@ -1,11 +1,15 @@
 // Claude, through the Messages API.
 import Anthropic from "@anthropic-ai/sdk";
-import { type ChatModel, type ChatOptions, type ModelList, type ToolCall, type ToolResult, type Turn, type Watcher, parseJson, sourceLink } from "./types.ts";
+import { COMPACTING, type ChatModel, type ChatOptions, type ModelList, type ToolCall, type ToolResult, type Turn, type Watcher, parseJson, sourceLink } from "./types.ts";
 
 type Block = Anthropic.Beta.BetaContentBlock;
 
 const DEFAULT_MODEL = "claude-opus-5-6";
 const MAX_TOKENS = 64_000;
+/** Tokens at which Claude summarises the older messages. Its models hold 1M, but long chats cost more and work less well. */
+const COMPACT_AT = 260_000;
+/** Haiku costs several times more above 100,000. */
+const COMPACT_AT_SMALL = 90_000;
 /** A long web search is delivered in parts. */
 const MAX_PARTS = 8;
 
@@ -49,6 +53,7 @@ export function withoutAbandonedBlocks(content: Block[]): Block[] {
       i >= handover ||
       block.type === "text" ||
       block.type === "fallback" ||
+      block.type === "compaction" ||
       isResult(block) ||
       (block.type === "server_tool_use" && answered.has(block.id)),
   );
@@ -111,6 +116,7 @@ export class ClaudeChat implements ChatModel {
       for (let part = 0; part < MAX_PARTS; part++) {
         const turn = this.#finish(await this.#request(watch, signal));
         if (turn?.stop === "refused") this.#messages.length = before;
+        if (turn && turn.stop !== "refused") this.#dropSummarised();
         if (turn) return turn;
       }
       throw new Error("The web search went on for too long. Try asking for something more specific.");
@@ -152,8 +158,12 @@ export class ClaudeChat implements ChatModel {
         ],
         cache_control: { type: "ephemeral" },
         output_config: { effort: "medium" },
+        context_management: {
+          edits: [{ type: "compact_20260112", trigger: { type: "input_tokens", value: small ? COMPACT_AT_SMALL : COMPACT_AT } }],
+        },
+        betas: ["compact-2026-01-12"],
         ...(!small && {
-          betas: ["server-side-fallback-2026-07-01", "thinking-display-updates-2026-08-18"],
+          betas: ["compact-2026-01-12", "server-side-fallback-2026-07-01", "thinking-display-updates-2026-08-18"],
           // If a safety check declines a request, another Claude model answers it.
           fallbacks: "default" as const,
           // Notes written between tool calls arrive as thinking blocks.
@@ -175,10 +185,15 @@ export class ClaudeChat implements ChatModel {
         block = event.content_block;
         json = "";
         sources = [];
+        if (block.type === "compaction") watch.step(`compaction-${event.index}`, COMPACTING.label);
         const result = describeWebResult(block);
         if (result) watch.stepDone((block as { tool_use_id: string }).tool_use_id, result.failed, result.detail);
       } else if (event.type === "content_block_delta") {
         const { delta } = event;
+        // The summary is not shown, because it is written for the model.
+        if (delta.type === "compaction_delta") {
+          watch.stepDone(`compaction-${event.index}`, !delta.content, delta.content ? COMPACTING.done : COMPACTING.failed);
+        }
         if (delta.type === "input_json_delta") json += delta.partial_json;
         if (delta.type === "citations_delta" && "url" in delta.citation && delta.citation.url) sources.push(delta.citation.url);
         const text = delta.type === "text_delta" ? delta.text : delta.type === "thinking_delta" ? delta.thinking : "";
@@ -197,6 +212,14 @@ export class ClaudeChat implements ChatModel {
       }
     }
     return stream.finalMessage();
+  }
+
+  /** Claude ignores everything before its latest summary, so there is no need to keep sending it. */
+  #dropSummarised(): void {
+    const latest = this.#messages.findLastIndex(
+      ({ content }) => Array.isArray(content) && content.some((block) => block.type === "compaction" && block.content),
+    );
+    if (latest > 0) this.#messages.splice(0, latest);
   }
 
   /** Adds the reply to the history. Null means that the rest of it is still to come. */
